@@ -474,7 +474,7 @@ qop_clear(struct ifinfo *ifinfo)
 					qop_delete_cdnr(clinfo);
 					break;
 				}
-			if (root->child != NULL)
+			if (root->child == NULL)
 				qop_delete_class(root);
 		}
 	}
