@@ -142,6 +142,14 @@ queue length.
 .It Cm rio
 Use RIO (RED with In/Out bit) on this class queue.
 RIO runs triple RED algorithms at the same time.
+.It Cm codel
+Use CoDel (Controlled Delay, RFC 8289) on this class queue.
+CoDel drops packets from the head of the queue when they have waited
+longer than 5ms for more than 100ms.
+It can't be combined with
+.Cm red
+or
+.Cm rio .
 .It Cm ecn
 Use RED/ECN (Explicit Congestion Notification) on this
 class queue (experimental implementation).
@@ -441,6 +449,8 @@ Default value is MTU of the interface.
 enables RED on this class queue.
 .It Cm rio
 enables RIO on this class queue.
+.It Cm codel
+enables CoDel on this class queue.
 .It Cm ecn
 enables RED/ECN on this class queue.
 .It Cm flowvalve
@@ -600,6 +610,8 @@ Default value is 50.
 enables RED on this class queue.
 .It Cm rio
 enables RIO on this class queue.
+.It Cm codel
+enables CoDel on this class queue.
 .It Cm ecn
 enables RED/ECN on this class queue.
 .It Cm cleardscp
@@ -675,6 +687,8 @@ Default value is 50.
 enables RED on this class queue.
 .It Cm rio
 enables RIO on this class queue.
+.It Cm codel
+enables CoDel on this class queue.
 .It Cm ecn
 enables RED/ECN on this class queue.
 .It Cm cleardscp
@@ -756,6 +770,88 @@ for FIFOQ.
 .It Cm qlimit
 The maximum queue size in number of packets.
 Default value is 50.
+.El
+.Ss CODEL Commands
+CODEL runs a single CoDel (Controlled Delay, RFC 8289) queue on the
+interface.
+CoDel keeps the queueing delay close to a target by dropping packets
+from the head of the queue once they have waited longer than the target
+for an interval.
+.Bl -tag -width interface -offset indent
+.It Cm interface
+.Ar if_name
+.Op Cm bandwidth Ar bps
+.Op Cm tbrsize Ar bytes
+.Op Ar sched_type
+.Op Cm qlimit Ar count
+.El
+.Bl -tag -width 8n -offset indent
+.It Ar if_name
+specifies the name of a network interface (e.g., fxp0).
+.It Cm bandwidth
+specifies the interface bandwidth in bits per second.
+.It Cm tbrsize
+specifies the bucket size of a token bucket regulator in bytes.
+.It Ar sched_type
+must be
+.Cm codel
+for CODEL.
+.It Cm qlimit
+The maximum queue size in number of packets.
+Default value is 1000.
+.El
+.Ss FQCODEL Commands
+FQCODEL is FQ-CoDel (RFC 8290).
+Packets are hashed by their addresses, ports and protocol into flow
+queues, which are served by deficit round robin with priority for new
+flows, and each flow queue runs CoDel.
+A flow that sends at a lower rate than its share sees almost no queueing
+delay, and a flow that doesn't react to drops can't take more than its
+share.
+.Bl -tag -width interface -offset indent
+.It Cm interface
+.Ar if_name
+.Op Cm bandwidth Ar bps
+.Op Cm tbrsize Ar bytes
+.Op Ar sched_type
+.Op Cm flows Ar count
+.Op Cm qlimit Ar count
+.Op Cm quantum Ar bytes
+.Op Cm target Ar time
+.Op Cm interval Ar time
+.El
+.Bl -tag -width 8n -offset indent
+.It Ar if_name
+specifies the name of a network interface (e.g., fxp0).
+.It Cm bandwidth
+specifies the interface bandwidth in bits per second.
+.It Cm tbrsize
+specifies the bucket size of a token bucket regulator in bytes.
+.It Ar sched_type
+must be
+.Cm fqcodel
+for FQCODEL.
+.It Cm flows
+The number of flow queues.
+Default value is 1024.
+.It Cm qlimit
+The maximum number of packets in all flow queues together.
+When it is exceeded, packets are dropped from the flow queue with the
+largest backlog.
+Default value is 1024.
+.It Cm quantum
+The number of bytes a flow queue may send in each round.
+Default value is the MTU of the interface plus the link header.
+.It Cm target
+The CoDel target delay, in milliseconds (or with a
+.Dq us
+or
+.Dq s
+suffix).
+Default value is 5ms.
+.It Cm interval
+The CoDel interval.
+Default value is 100ms.
 .El
 .Ss RED Commands
 RED (Random Early Detection) is an implicit congestion notification
@@ -1308,6 +1404,20 @@ interface pvc0 bandwidth 134000000 wfq
 .Ss FIFOQ Example
 .Bd -literal
 interface rl0 bandwidth 10M fifoq
+.Ed
+.Ss CODEL Example
+.Bd -literal
+interface rl0 bandwidth 10M codel
+.Ed
+.Ss FQCODEL Example
+.Bd -literal
+interface rl0 bandwidth 10M fqcodel
+.Ed
+.Ss CBQ with CoDel Example
+.Bd -literal
+interface rl0 bandwidth 10M cbq
+class cbq rl0 root_class NULL pbandwidth 100
+class cbq rl0 def_class root_class borrow pbandwidth 95 default codel
 .Ed
 .Ss Conditioner Example
 .Bd -literal
