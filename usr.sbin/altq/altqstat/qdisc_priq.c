@@ -108,7 +108,7 @@ priq_stat_loop(int fd, const char *ifname, int count, int interval)
 			else if (sp->qtype == Q_RIO)
 				print_riostats(sp->red);
 			else if (sp->qtype == Q_CODEL)
-				print_codelstats(sp->codel);
+				print_codelstats(&sp->codel);
 		}
 
 		/* swap the buffer pointers */

@@ -294,7 +294,7 @@ priq_class_create(struct priq_if *pif, int pri, int qlimit, int flags, int qid)
 		return NULL;
 	}
 #endif
-#ifdef ALTQ_CODEL
+#ifndef ALTQ_CODEL
 	if (flags & PRCF_CODEL) {
 #ifdef ALTQ_DEBUG
 		printf("priq_class_create: CODEL not configured for PRIQ!\n");
@@ -632,7 +632,7 @@ get_class_stats(struct priq_classstats *sp, struct priq_class *cl)
 #endif
 #ifdef ALTQ_CODEL
 	if (q_is_codel(cl->cl_q))
-		codel_getstats(cl->cl_codel, sp->codel);
+		codel_getstats(cl->cl_codel, &sp->codel);
 #endif
 }
 

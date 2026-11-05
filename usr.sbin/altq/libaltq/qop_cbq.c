@@ -275,9 +275,9 @@ cbq_class_parser(const char *ifname, const char *class_name,
 		argc--; argv++;
 	}
 
-	if ((flags & (CBQCLF_RED|CBQCLF_RIO|CBQCLF_CODEL)) == (CBQCLF_RED|CBQCLF_RIO|CBQCLF_CODEL)) {
+	if ((flags & CBQCLF_CODEL) && (flags & (CBQCLF_RED|CBQCLF_RIO))) {
 		LOG(LOG_ERR, 0,
-		    "red, rio and codel defined on interface '%s'",
+		    "codel and red/rio both defined on interface '%s'",
 		    ifname);
 		return (0);
 	}

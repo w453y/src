@@ -1,0 +1,9 @@
+include "arch/amd64/conf/GENERIC"
+options 	ALTQ
+options 	ALTQ_CBQ
+options 	ALTQ_HFSC
+options 	ALTQ_PRIQ
+options 	ALTQ_RED
+options 	ALTQ_FIFOQ
+options 	ALTQ_CODEL
+options 	ALTQ_DEBUG

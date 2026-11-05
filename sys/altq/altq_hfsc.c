@@ -400,12 +400,12 @@ hfsc_class_create(struct hfsc_if *hif, struct service_curve *rsc,
 	}
 #endif
 #ifndef ALTQ_CODEL
-		if (flags $ HFCF_CODEL) {
+	if (flags & HFCF_CODEL) {
 #ifdef ALTQ_DEBUG
-				printf("hfsc_class_create: CODEL not configured for HFSC!\n");
+		printf("hfsc_class_create: CODEL not configured for HFSC!\n");
 #endif
-				return NULL;
-		}
+		return NULL;
+	}
 #endif
 
 	cl = malloc(sizeof(struct hfsc_class), M_DEVBUF, M_WAITOK|M_ZERO);
@@ -1715,7 +1715,7 @@ get_class_stats(struct hfsc_classstats *sp, struct hfsc_class *cl)
 #endif
 #ifdef ALTQ_CODEL
 	if (q_is_codel(cl->cl_q))
-		codel_getstats(cl->cl_codel, sp->codel);
+		codel_getstats(cl->cl_codel, &sp->codel);
 #endif
 }
 

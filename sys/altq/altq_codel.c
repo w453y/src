@@ -126,7 +126,6 @@ codel_destroy(struct codel *c)
 	free(c, M_DEVBUF);
 }
 
-#define	MTAG_CODEL	1438031249
 int
 codel_addq(struct codel *c, class_queue_t *q, struct mbuf *m)
 {
@@ -134,9 +133,9 @@ codel_addq(struct codel *c, class_queue_t *q, struct mbuf *m)
 	uint64_t *enqueue_time;
 
 	if (qlen(q) < qlimit(q)) {
-		mtag = m_tag_find(m, PACKET_TAG_ALTQ_QID);
+		mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL);
 		if (mtag == NULL) {
-			mtag = m_tag_get(PACKET_TAG_ALTQ_QID, sizeof(uint64_t),
+			mtag = m_tag_get(PACKET_TAG_ALTQ_CODEL, sizeof(uint64_t),
 			    M_NOWAIT);
 			if (mtag != NULL)
 				m_tag_prepend(m, mtag);
@@ -168,7 +167,7 @@ codel_should_drop(struct codel *c, class_queue_t *q, struct mbuf *m,
 		return (0);
 	}
 
-	mtag = m_tag_find(m, PACKET_TAG_ALTQ_QID);
+	mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL);
 	if (mtag == NULL) {
 		/* Only one warning per second. */
 		if (ppsratecheck(&c->last_log, &c->last_pps, 1))
@@ -488,8 +487,10 @@ codelioctl(dev_t dev, ioctlcmd_t cmd, void *addr, int flag,
 					printf("codel: no CPU clock available!\n");
 					break;
 				}
-				q_stats->params.target = default_target;
-				q_stats->params.interval = default_interval;
+				q_stats->params.target =
+				    cd->params.target * 1000 / machclk_freq;
+				q_stats->params.interval =
+				    cd->params.interval * 1000 / machclk_freq;
 				q_stats->params.ecn = cd->params.ecn;
 
 			} while (/* CONSTCOND */ 0);
@@ -580,19 +581,22 @@ codel_enqueue(struct ifaltq *ifq, struct mbuf *m)
 {
 
 	struct codel_if *cif = (struct codel_if *) ifq->altq_disc;
+	int len;
 
 	/* grab class set by classifier */
 	if ((m->m_flags & M_PKTHDR) == 0) {
 		/* should not happen */
 		printf("altq: packet for %s does not have pkthdr\n",
 		   ifq->altq_ifp->if_xname);
-		m_freem(m);
 		PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, m_pktlen(m));
+		m_freem(m);
 		return ENOBUFS;
 	}
 
+	len = m_pktlen(m);
 	if (codel_addq(cif->codel, cif->cl_q, m)) {
-		PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, m_pktlen(m));
+		/* codel_addq() freed m */
+		PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, len);
 		return ENOBUFS;
 	}
 	IFQ_INC_LEN(ifq);
