@@ -32,6 +32,7 @@
 #include <sys/ioctl.h>
 #include <sys/fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #if defined(__FreeBSD__) && (__FreeBSD_version > 300000)
 #include <sys/linker.h>
 #endif
@@ -89,6 +90,7 @@ LIST_HEAD(tbr_list, tbrinfo)	tbr_list = LIST_HEAD_INITIALIZER(&tbr_list);
  * internal functions
  */
 static int get_ifmtu(const char *);
+static int get_clockfreq(void);
 static void tbr_install(const char *);
 static void tbr_deinstall(const char *);
 static int add_filter_rule(struct ifinfo *, struct fltrinfo *,
@@ -831,6 +833,23 @@ atobytes(const char *s)
 }
 
 static int
+get_clockfreq(void)
+{
+	struct clockinfo clkinfo;
+	int mib[2];
+	size_t len;
+
+	clkinfo.hz = 100;
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_CLOCKRATE;
+	len = sizeof(clkinfo);
+	if (sysctl(mib, 2, &clkinfo, &len, NULL, 0) == -1)
+		LOG(LOG_WARNING, errno, "can't get clockrate, using %dHz",
+		    clkinfo.hz);
+	return clkinfo.hz;
+}
+
+static int
 get_ifmtu(const char *ifname)
 {
 	int s, mtu;
@@ -899,7 +918,7 @@ tbr_install(const char *ifname)
 
 	/* if the new size is not specified, use heuristics */
 	if (info->tb_prof.depth == 0) {
-		u_int rate, size;
+		u_int rate, size, tick;
 
 		rate = info->tb_prof.rate;
 		if (rate <= 1*1000*1000)
@@ -911,6 +930,14 @@ tbr_install(const char *ifname)
 		else
 			size = 24;
 		size = size * 1500;  /* assume the default mtu is 1500 */
+		/*
+		 * The bucket is refilled at least once per clock tick, so it
+		 * has to hold a tick's worth of bytes or the interface can't
+		 * reach the configured rate (tbrconfig(8) does the same).
+		 */
+		tick = rate / 8 / get_clockfreq();
+		if (size < tick)
+			size = tick;
 		info->tb_prof.depth = size;
 	}
 
