@@ -729,7 +729,7 @@ struct pf_state_key {
 	RB_ENTRY(pf_state_key)	 entry_lan_ext;
 	RB_ENTRY(pf_state_key)	 entry_ext_gwy;
 	struct pf_statelist	 states;
-	u_short		 refcnt;	/* same size as if_index */	 
+	u_short		 refcnt;	/* same size as if_index */
 };
 
 
