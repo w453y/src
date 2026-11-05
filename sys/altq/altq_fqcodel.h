@@ -61,11 +61,12 @@ struct fqcodel_ifstats {
 	u_int64_t		delaysumsq;
 };
 
-#define	FQCODEL_IF_ATTACH	_IOW('Q', 1, struct fqcodel_interface)
-#define	FQCODEL_IF_DETACH	_IOW('Q', 2, struct fqcodel_interface)
-#define	FQCODEL_ENABLE		_IOW('Q', 3, struct fqcodel_interface)
-#define	FQCODEL_DISABLE		_IOW('Q', 4, struct fqcodel_interface)
-#define	FQCODEL_CONFIG		_IOWR('Q', 6, struct fqcodel_conf)
-#define	FQCODEL_GETSTATS	_IOWR('Q', 12, struct fqcodel_ifstats)
+/* numbers not used by the other ALTQ disciplines (kdump needs them unique) */
+#define	FQCODEL_IF_ATTACH	_IOW('Q', 40, struct fqcodel_interface)
+#define	FQCODEL_IF_DETACH	_IOW('Q', 41, struct fqcodel_interface)
+#define	FQCODEL_ENABLE		_IOW('Q', 42, struct fqcodel_interface)
+#define	FQCODEL_DISABLE		_IOW('Q', 43, struct fqcodel_interface)
+#define	FQCODEL_CONFIG		_IOWR('Q', 44, struct fqcodel_conf)
+#define	FQCODEL_GETSTATS	_IOWR('Q', 45, struct fqcodel_ifstats)
 
 #endif /* _ALTQ_ALTQ_FQCODEL_H_ */
