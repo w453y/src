@@ -41,28 +41,29 @@
 #ifndef _ALTQ_ALTQ_CODEL_H_
 #define	_ALTQ_ALTQ_CODEL_H_
 
+#include <altq/altq_classq.h>
+
+#ifdef ALTQ3_COMPAT
+struct codel_interface {
+	char codel_ifname[IFNAMSIZ];
+};
+
+
+/* configuration elemtents for CoDel */
+struct codel_conf {
+	struct codel_interface iface;
+	u_int64_t target;		/* queueing delay target*/
+	u_int64_t interval;	/* time period over delay */
+	int ecn;		/*checks whether ecn is enabled */
+	int limit;		/* maximum number of packets */
+};
+
 struct codel_stats {
 	u_int32_t	maxpacket;
-	struct pktcntr	drop_cnt;
-	u_int		marked_packets;
-};
-
-struct codel_ifstats {
-	u_int			qlength;
-	u_int			qlimit;
-	struct codel_stats	stats;
+	u_int	marked_packets;
+	struct pktcntr	cl_dropcnt;
 	struct pktcntr	cl_xmitcnt;	/* transmitted packet counter */
-	struct pktcntr	cl_dropcnt;	/* dropped packet counter */
 };
-
-/*
- * CBQ_STATS_VERSION is defined in altq.h to work around issues stemming
- * from mixing of public-API and internal bits in each scheduler-specific
- * header.
- */
-
-#ifdef _KERNEL
-#include <net/altq/altq_classq.h>
 
 /**
  * struct codel_params - contains codel parameters
@@ -75,6 +76,42 @@ struct codel_params {
 	u_int64_t	interval;
 	int		ecn;
 };
+
+struct codel_ifstats {
+	struct codel_interface iface;
+	u_int			qlength;
+	u_int			qlimit;
+	struct codel_stats	stats;
+	struct codel_params params;
+};
+
+#endif /* ALTQ3_COMPAT */
+
+/*codel flags*/
+#define CODEL_ECN	0x01	/* for marking packets*/
+
+/*
+ * CBQ_STATS_VERSION is defined in altq.h to work around issues stemming
+ * from mixing of public-API and internal bits in each scheduler-specific
+ * header.
+ */
+
+#ifdef ALTQ3_COMPAT
+/*
+ * IOCTLs for CoDel
+ */
+
+#define CODEL_IF_ATTACH			_IOW('Q', 11, struct codel_interface)
+#define CODEL_IF_DETACH			_IOW('Q', 12, struct codel_interface)
+#define CODEL_ENABLE			_IOW('Q', 13, struct codel_interface)
+#define CODEL_DISABLE			_IOW('Q', 14, struct codel_interface)
+#define CODEL_CONFIG			_IOWR('Q', 16, struct codel_conf)
+#define CODEL_GETSTATS			_IOWR('Q', 22, struct codel_ifstats)
+#define CODEL_SETDEFAULTS		_IOW('Q', 30, struct codel_params)
+#endif /* ALTQ3_COMPAT*/
+
+#ifdef _KERNEL
+
 
 /**
  * struct codel_vars - contains codel variables
@@ -97,7 +134,7 @@ struct codel_vars {
 	u_int64_t	drop_next;
 	u_int64_t	ldelay;
 };
-        
+
 struct codel {
 	int			last_pps;
 	struct codel_params	params;
@@ -110,17 +147,19 @@ struct codel {
 /*
  * codel interface state
  */
+#ifdef ALTQ3_COMPAT
 struct codel_if {
 	struct codel_if		*cif_next;	/* interface state list */
 	struct ifaltq		*cif_ifq;	/* backpointer to ifaltq */
 	u_int			cif_bandwidth;	/* link bandwidth in bps */
 
 	class_queue_t	*cl_q;		/* class queue structure */
-	struct codel	codel;
+	struct codel	*codel;
 
 	/* statistics */
 	struct codel_ifstats cl_stats;
 };
+#endif /* ALTQ3_COMPAT */
 
 struct codel	*codel_alloc(int, int, int);
 void		 codel_destroy(struct codel *);
