@@ -58,7 +58,7 @@ priq_stat_loop(int fd, const char *ifname, int count, int interval)
 	double			sec;
 	int			cnt = count;
 	sigset_t		omask;
-	
+
 	strlcpy(get_stats.iface.ifname, ifname,
 		sizeof(get_stats.iface.ifname));
 	new = &stats1[0];

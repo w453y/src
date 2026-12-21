@@ -134,7 +134,7 @@ wfq_interface_parser(const char *ifname, int argc, char **argv)
 		}
 		argc--; argv++;
 	}
-	
+
 	if (qcmd_tbr_register(ifname, bandwidth, tbrsize) != 0)
 		return (0);
 
@@ -157,7 +157,7 @@ qcmd_wfq_add_if(const char *ifname, u_int bandwidth, int hash_policy,
 		int nqueues, int qsize)
 {
 	int error;
-	
+
 	error = qop_wfq_add_if(NULL, ifname, bandwidth,
 			       hash_policy, nqueues, qsize);
 	if (error != 0)
@@ -169,7 +169,7 @@ qcmd_wfq_add_if(const char *ifname, u_int bandwidth, int hash_policy,
 /*
  * qop api
  */
-int 
+int
 qop_wfq_add_if(struct ifinfo **rp, const char *ifname, u_int bandwidth,
 	       int hash_policy, int nqueues, int qsize)
 {
@@ -243,7 +243,7 @@ static int
 wfq_detach(struct ifinfo *ifinfo)
 {
 	struct wfq_interface iface;
-	
+
 	memset(&iface, 0, sizeof(iface));
 	strncpy(iface.wfq_ifacename, ifinfo->ifname, IFNAMSIZ);
 

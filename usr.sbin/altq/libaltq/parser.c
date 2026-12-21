@@ -294,7 +294,7 @@ qcmd_config(void)
 	return (rval);
 }
 
-static int 
+static int
 next_word(char **cpp, char *b)
 {
 	char	*cp;
@@ -463,7 +463,7 @@ interface_parser(char *cmdbuf)
 	char	w[MAX_WORD], *ap, *cp = cmdbuf;
 	char	*ifname, *argv[MAX_ARGS], qdisc_name[MAX_WORD];
 	int     argc;
-    
+
 	if (!get_ifname(&cp, &ifname)) {
 		LOG(LOG_ERR, 0, "missing interface name");
 		return (0);
@@ -626,7 +626,7 @@ filter_parser(char *cmdbuf)
 		LOG(LOG_ERR, 0, "bad protocol");
 		return (0);
 	}
-	sfilt.ff_flow.fi_proto = protocol; 
+	sfilt.ff_flow.fi_proto = protocol;
 
 	while (next_word(&cp, w)) {
 		if (EQUAL(w, "tos")) {

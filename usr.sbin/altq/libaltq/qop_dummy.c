@@ -125,7 +125,7 @@ int
 qcmd_nop_add_if(const char *ifname)
 {
 	int error;
-	
+
 	error = qop_add_if(NULL, ifname, 0, &nop_qdisc, NULL);
 	if (error != 0)
 		LOG(LOG_ERR, errno, "%s: can't add nop on interface '%s'",

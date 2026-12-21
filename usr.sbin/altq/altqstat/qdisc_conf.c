@@ -104,7 +104,7 @@ ifname2qdisc(const char *ifname, char *qname)
 			if (st->altqtype == qtype)
 				strlcpy(qname, st->qdisc_name, 64);
 	}
-		
+
 	return (qtype);
 }
 
