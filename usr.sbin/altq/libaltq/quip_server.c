@@ -51,7 +51,6 @@
 
 extern LIST_HEAD(qop_iflist, ifinfo)	qop_iflist;
 
-#define EQUAL(s1, s2)	(strcmp((s1), (s2)) == 0)
 
 static int next_word(char **, char *);
 

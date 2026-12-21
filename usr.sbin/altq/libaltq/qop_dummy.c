@@ -66,7 +66,6 @@ struct qdisc_ops nop_qdisc = {
 	nop_delete_filter,
 };
 
-#define EQUAL(s1, s2)	(strcmp((s1), (s2)) == 0)
 
 /*
  * parser interface for null interface

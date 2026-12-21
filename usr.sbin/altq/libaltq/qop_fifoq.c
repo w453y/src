@@ -78,7 +78,6 @@ static struct qdisc_ops fifoq_qdisc = {
 /*
  * parser interface
  */
-#define EQUAL(s1, s2)	(strcmp((s1), (s2)) == 0)
 
 int
 fifoq_interface_parser(const char *ifname, int argc, char **argv)
