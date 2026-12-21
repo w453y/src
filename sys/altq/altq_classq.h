@@ -64,7 +64,7 @@ struct _class_queue_ {
 	int	qlen_;		/* Queue length (in number of packets) */
 	int	qlim_;		/* Queue limit (in number of packets*) */
 	int	qtype_;		/* Queue type */
-	int qsize_;		/* Queue size(in number of bytes) */
+	int	qsize_;		/* Queue size (in number of bytes) */
 };
 
 typedef struct _class_queue_	class_queue_t;
@@ -76,10 +76,10 @@ typedef struct _class_queue_	class_queue_t;
 #define	qtail(q)	(q)->tail_		/* Tail of the queue */
 #define	qhead(q)	((q)->tail_ ? (q)->tail_->m_nextpkt : NULL)
 
-#define	qempty(q)	((q)->qlen_ == 0)	/* Is the queue empty?? */
+#define	qempty(q)	   ((q)->qlen_ == 0)	/* Is the queue empty?? */
 #define q_is_codel(q)  ((q)->qtype_ == Q_CODEL) /* Is the queue a codel queue */
-#define	q_is_red(q)	((q)->qtype_ == Q_RED)	/* Is the queue a red queue */
-#define	q_is_rio(q)	((q)->qtype_ == Q_RIO)	/* Is the queue a rio queue */
+#define	q_is_red(q)	   ((q)->qtype_ == Q_RED)	/* Is the queue a red queue */
+#define	q_is_rio(q)	   ((q)->qtype_ == Q_RIO)	/* Is the queue a rio queue */
 #define	q_is_red_or_rio(q)	((q)->qtype_ == Q_RED || (q)->qtype_ == Q_RIO)
 
 #if !defined(__GNUC__) || defined(ALTQ_DEBUG)
@@ -107,6 +107,7 @@ _addq(class_queue_t *q, struct mbuf *m)
 	m0->m_nextpkt = m;
 	qtail(q) = m;
 	qlen(q)++;
+	qsize(q) += m_pktlen(m);
 }
 
 static __inline struct mbuf *
@@ -121,6 +122,7 @@ _getq(class_queue_t *q)
 	else
 		qtail(q) = NULL;
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m0);
 	m0->m_nextpkt = NULL;
 	return m0;
 }
@@ -143,6 +145,7 @@ _getq_tail(class_queue_t *q)
 	else
 		qtail(q) = prev;
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 	m->m_nextpkt = NULL;
 	return m;
 }
@@ -171,6 +174,7 @@ _getq_random(class_queue_t *q)
 			qtail(q) = prev;
 	}
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 	m->m_nextpkt = NULL;
 	return m;
 }
@@ -191,6 +195,7 @@ _removeq(class_queue_t *q, struct mbuf *m)
 	else if (qtail(q) == m)
 		qtail(q) = prev;
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 }
 
 static __inline void

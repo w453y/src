@@ -63,7 +63,7 @@ hfsc_stat_loop(int fd, const char *ifname, int count, int interval)
 	sigset_t		omask;
 	u_int64_t		stattime;
 	u_int32_t		machclk_freq;
-
+	
 	strlcpy(get_stats.iface.hfsc_ifname, ifname,
 		sizeof(get_stats.iface.hfsc_ifname));
 	new = &stats1[0];
@@ -79,7 +79,7 @@ hfsc_stat_loop(int fd, const char *ifname, int count, int interval)
 		get_stats.nskip = 0;
 		get_stats.nclasses = NCLASSES;
 		get_stats.stats = new;
-
+	
 		if (ioctl(fd, HFSC_GETSTATS, &get_stats) < 0)
 			err(1, "ioctl HFSC_GETSTATS");
 
@@ -150,7 +150,7 @@ hfsc_stat_loop(int fd, const char *ifname, int count, int interval)
 			else if (sp->qtype == Q_RIO)
 				print_riostats(sp->red);
 			else if (sp->qtype == Q_CODEL)
-				print_codelstats(sp->codel);
+				print_codelstats(&sp->codel);
 		}
 
 		/* swap the buffer pointers */

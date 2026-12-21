@@ -58,9 +58,9 @@ struct priq_add_class {
 #endif /* ALTQ3_COMPAT */
 
 /* priq class flags */
-#define	PRCF_RED		0x0001	/* use RED */
-#define	PRCF_ECN		0x0002  /* use RED/ECN */
-#define	PRCF_RIO		0x0004  /* use RIO */
+#define	PRCF_RED			0x0001	/* use RED */
+#define	PRCF_ECN			0x0002  /* use RED/ECN */
+#define	PRCF_RIO			0x0004  /* use RIO */
 #define PRCF_CODEL			0x0008	/* use CoDel */
 #define	PRCF_CLEARDSCP		0x0010  /* clear diffserv codepoint */
 #define	PRCF_DEFAULTCLASS	0x1000	/* default class */
@@ -108,7 +108,7 @@ struct priq_classstats {
 	/* codel, red and rio related info */
 	int			qtype;
 	struct redstats		red[3];	/* rio has 3 red stats */
-	struct codel_stats	*codel;
+	struct codel_stats	codel;
 };
 
 #ifdef ALTQ3_COMPAT
@@ -139,7 +139,7 @@ struct priq_class {
 	u_int32_t	cl_handle;	/* class handle */
 	class_queue_t	*cl_q;		/* class queue structure */
 	union {
-	struct red	*cl_red;	/* RED state */
+		struct red	*cl_red;	/* RED state */
 		struct codel *cl_codel; /* CoDel state*/
 	} cl_aqm;
 #define cl_red			cl_aqm.cl_red

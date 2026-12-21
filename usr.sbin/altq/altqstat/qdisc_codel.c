@@ -1,3 +1,5 @@
+/*	$NetBSD$	*/
+
 /*
  * Copyright (C) 1999-2000
  *	Sony Computer Science Laboratories, Inc.  All rights reserved.
@@ -73,8 +75,9 @@ codel_stat_loop(int fd, const char *ifname, int count, int interval)
 		gettimeofday(&cur_time, NULL);
 		sec = calc_interval(&cur_time, &last_time);
 
-		printf("target: %lu [ms] , interval: %lu [ms]\n",
-		       codel_stats.params.target, codel_stats.params.interval);
+		printf("target: %llu [ms] , interval: %llu [ms]\n",
+		       (ull)codel_stats.params.target,
+		       (ull)codel_stats.params.interval);
 		printf("q_len:%d , q_limit:%d , maxpacket:%u pkts\n",
 		       codel_stats.qlength,
 		       codel_stats.qlimit, codel_stats.stats.maxpacket);

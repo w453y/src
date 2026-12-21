@@ -1,3 +1,5 @@
+/*	$NetBSD$	*/
+
 /*
  * CoDel - The Controlled-Delay Active Queue Management algorithm
  *
@@ -37,6 +39,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
  * DAMAGE.
  */
+
+#include <sys/cdefs.h>
+__KERNEL_RCSID(0, "$NetBSD$");
 
 #ifdef _KERNEL_OPT
 #include "opt_altq.h"
@@ -115,11 +120,11 @@ codel_alloc(int target, int interval, int ecn)
 
 		if (target == 0)
 			target = default_target;
-		c->params.target = (machclk_freq * target) / 1000;
+		c->params.target = (uint64_t)machclk_freq * target / 1000;
 
 		if (interval == 0)
 			interval = default_interval;
-		c->params.interval = (machclk_freq * interval) / 1000;
+		c->params.interval = (uint64_t)machclk_freq * interval / 1000;
 		c->params.ecn = ecn;
 		c->stats.maxpacket = 256;
 	}
@@ -134,7 +139,6 @@ codel_destroy(struct codel *c)
 	free(c, M_DEVBUF);
 }
 
-#define	MTAG_CODEL	1438031249
 int
 codel_addq(struct codel *c, class_queue_t *q, struct mbuf *m)
 {
@@ -142,9 +146,9 @@ codel_addq(struct codel *c, class_queue_t *q, struct mbuf *m)
 	uint64_t *enqueue_time;
 
 	if (qlen(q) < qlimit(q)) {
-		mtag = m_tag_find(m, PACKET_TAG_ALTQ_QID);
+		mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL);
 		if (mtag == NULL) {
-			mtag = m_tag_get(PACKET_TAG_ALTQ_QID, sizeof(uint64_t),
+			mtag = m_tag_get(PACKET_TAG_ALTQ_CODEL, sizeof(uint64_t),
 			    M_NOWAIT);
 			if (mtag != NULL)
 				m_tag_prepend(m, mtag);
@@ -176,7 +180,7 @@ codel_should_drop(struct codel *c, class_queue_t *q, struct mbuf *m,
 		return (0);
 	}
 
-	mtag = m_tag_find(m, PACKET_TAG_ALTQ_QID);
+	mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL);
 	if (mtag == NULL) {
 		/* Only one warning per second. */
 		if (ppsratecheck(&c->last_log, &c->last_pps, 1))
@@ -319,6 +323,9 @@ codel_getq(struct codel *c, class_queue_t *q)
 		c->vars.drop_next = codel_control_law(now, c->params.interval,
 		    c->vars.rec_inv_sqrt);
 	}
+
+	if (m != NULL)
+		PKTCNTR_ADD(&c->stats.cl_xmitcnt, m_pktlen(m));
 
 	return (m);
 }
@@ -496,8 +503,12 @@ codelioctl(dev_t dev, ioctlcmd_t cmd, void *addr, int flag,
 					printf("codel: no CPU clock available!\n");
 					break;
 				}
-				q_stats->params.target = default_target;
-				q_stats->params.interval = default_interval;
+				q_stats->params.target =
+				    howmany(cd->params.target * 1000,
+				    machclk_freq);
+				q_stats->params.interval =
+				    howmany(cd->params.interval * 1000,
+				    machclk_freq);
 				q_stats->params.ecn = cd->params.ecn;
 
 			} while (/* CONSTCOND */ 0);
@@ -572,7 +583,7 @@ codel_request(struct ifaltq *ifq, int req, void *arg)
 			break;
 
 		while ((m = _getq(cif->cl_q)) != NULL) {
-			PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, m_pktlen(m));
+			PKTCNTR_ADD(&cif->codel->stats.cl_dropcnt, m_pktlen(m));
 			m_freem(m);
 			IFQ_DEC_LEN(cif->cif_ifq);
 		}
@@ -588,19 +599,22 @@ codel_enqueue(struct ifaltq *ifq, struct mbuf *m)
 {
 
 	struct codel_if *cif = (struct codel_if *) ifq->altq_disc;
+	int len;
 
 	/* grab class set by classifier */
 	if ((m->m_flags & M_PKTHDR) == 0) {
 		/* should not happen */
 		printf("altq: packet for %s does not have pkthdr\n",
 		   ifq->altq_ifp->if_xname);
+		PKTCNTR_ADD(&cif->codel->stats.cl_dropcnt, m_pktlen(m));
 		m_freem(m);
-		PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, m_pktlen(m));
 		return ENOBUFS;
 	}
 
+	len = m_pktlen(m);
 	if (codel_addq(cif->codel, cif->cl_q, m)) {
-		PKTCNTR_ADD(&cif->cl_stats.stats.cl_dropcnt, m_pktlen(m));
+		/* codel_addq() freed m */
+		PKTCNTR_ADD(&cif->codel->stats.cl_dropcnt, len);
 		return ENOBUFS;
 	}
 	IFQ_INC_LEN(ifq);
@@ -623,7 +637,6 @@ codel_dequeue(struct ifaltq *ifq, int op)
 	m = codel_getq(cif->codel, cif->cl_q);
 	if (m != NULL) {
 		IFQ_DEC_LEN(ifq);
-		PKTCNTR_ADD(&cif->cl_stats.stats.cl_xmitcnt, m_pktlen(m));
 		return m;
 	}
 

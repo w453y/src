@@ -54,9 +54,9 @@ struct service_curve {
 #define	HFSC_MAX_CLASSES	64
 
 /* hfsc class flags */
-#define	HFCF_RED		0x0001	/* use RED */
-#define	HFCF_ECN		0x0002  /* use RED/ECN */
-#define	HFCF_RIO		0x0004  /* use RIO */
+#define	HFCF_RED			0x0001	/* use RED */
+#define	HFCF_ECN			0x0002  /* use RED/ECN */
+#define	HFCF_RIO			0x0004  /* use RIO */
 #define	HFCF_CLEARDSCP		0x0010  /* clear diffserv codepoint */
 #define	HFCF_DEFAULTCLASS	0x1000	/* default class */
 #define HFCF_CODEL			0x0008  /* use codel */
@@ -107,7 +107,7 @@ struct hfsc_classstats {
 	/* codel,red and rio related info */
 	int			qtype;
 	struct redstats		red[3];
-	struct codel_stats *codel;
+	struct codel_stats	codel;
 };
 
 #ifdef ALTQ3_COMPAT
@@ -244,7 +244,7 @@ struct hfsc_class {
 
 	class_queue_t	*cl_q;		/* class queue structure */
 	union {
-	struct red	*cl_red;	/* RED state */
+		struct red	*cl_red;	/* RED state */
 		struct codel *cl_codel; /* CoDel state*/
 	} cl_aqm;
 #define cl_red			cl_aqm.cl_red

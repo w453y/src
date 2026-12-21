@@ -804,6 +804,7 @@ int	m_tag_copy_chain(struct mbuf *, struct mbuf *);
 #define PACKET_TAG_MPLS			29 /* Indicate it's for MPLS */
 #define PACKET_TAG_SRCROUTE		30 /* IPv4 source routing */
 #define PACKET_TAG_ETHERNET_SRC		31 /* Ethernet source address */
+#define PACKET_TAG_ALTQ_CODEL		32 /* ALTQ CoDel enqueue time */
 
 /*
  * Return the number of bytes in the mbuf chain, m.

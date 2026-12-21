@@ -1762,6 +1762,7 @@ _addq(class_queue_t *q, mbuf_t *m)
 	m0->m_nextpkt = m;
 	qtail(q) = m;
 	qlen(q)++;
+	qsize(q) += m_pktlen(m);
 }
 
 mbuf_t *
@@ -1778,6 +1779,7 @@ _getq(class_queue_t *q)
 		qtail(q) = NULL;
 	}
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m0);
 	m0->m_nextpkt = NULL;
 	return m0;
 }
@@ -1801,6 +1803,7 @@ _getq_tail(class_queue_t *q)
 	} else
 		qtail(q) = prev;
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 	m->m_nextpkt = NULL;
 	return m;
 }
@@ -1830,6 +1833,7 @@ _getq_random(class_queue_t *q)
 			qtail(q) = prev;
 	}
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 	m->m_nextpkt = NULL;
 	return m;
 }
@@ -1850,6 +1854,7 @@ _removeq(class_queue_t *q, mbuf_t *m)
 	else if (qtail(q) == m)
 		qtail(q) = prev;
 	qlen(q)--;
+	qsize(q) -= m_pktlen(m);
 }
 
 void

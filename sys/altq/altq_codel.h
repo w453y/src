@@ -1,3 +1,5 @@
+/*	$NetBSD$	*/
+
 /*
  * CoDel - The Controlled-Delay Active Queue Management algorithm
  *
