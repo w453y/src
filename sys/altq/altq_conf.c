@@ -93,6 +93,9 @@ altqdev_decl(jobs);
 #ifdef ALTQ_CODEL
 altqdev_decl(codel);
 #endif
+#ifdef ALTQ_FQCODEL
+altqdev_decl(fqcodel);
+#endif
 
 /*
  * altq minor device (discipline) table
@@ -163,6 +166,11 @@ static struct altqsw altqsw[] = {				/* minor */
 	{"codel", codelopen,	codelclose,	codelioctl},	/* 13 */
 #else
 	{"noq", noopen,		noclose,	noioctl},	/* 13 */
+#endif
+#ifdef ALTQ_FQCODEL
+	{"fqcodel", fqcodelopen, fqcodelclose,	fqcodelioctl},	/* 14 */
+#else
+	{"noq", noopen,		noclose,	noioctl},	/* 14 */
 #endif
 };
 

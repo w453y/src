@@ -64,7 +64,8 @@
 #define	ALTQT_PRIQ		11	/* priority queue */
 #define	ALTQT_JOBS		12	/* JoBS */
 #define ALTQT_CODEL		13  /* CoDel */
-#define	ALTQT_MAX		14	/* should be max discipline type + 1 */
+#define	ALTQT_FQCODEL		14	/* FQ-CoDel */
+#define	ALTQT_MAX		15	/* should be max discipline type + 1 */
 
 #ifdef ALTQ3_COMPAT
 struct	altqreq {

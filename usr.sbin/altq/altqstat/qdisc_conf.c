@@ -58,6 +58,7 @@ struct qdisc_conf qdisc_table[] = {
 	{"priq",	ALTQT_PRIQ,	priq_stat_loop},
 	{"jobs",	ALTQT_JOBS,	jobs_stat_loop},
 	{"codel",	ALTQT_CODEL, codel_stat_loop},
+	{"fqcodel",	ALTQT_FQCODEL, fqcodel_stat_loop},
 	{NULL, 		0,		NULL}
 };
 

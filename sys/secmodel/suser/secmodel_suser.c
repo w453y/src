@@ -586,6 +586,7 @@ secmodel_suser_network_cb(kauth_cred_t cred, kauth_action_t action,
 		case KAUTH_REQ_NETWORK_ALTQ_RIO:
 		case KAUTH_REQ_NETWORK_ALTQ_WFQ:
 		case KAUTH_REQ_NETWORK_ALTQ_CODEL:
+		case KAUTH_REQ_NETWORK_ALTQ_FQCODEL:
 			if (isroot)
 				result = KAUTH_RESULT_ALLOW;
 			break;

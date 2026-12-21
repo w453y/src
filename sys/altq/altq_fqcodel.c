@@ -1,3 +1,4 @@
+/*	$NetBSD$	*/
 /* $OpenBSD: fq_codel.c,v 1.22 2026/10/25 14:17:33 bket Exp $ */
 
 /*
@@ -20,40 +21,93 @@
  * K. Nichols, V. Jacobson, A. McGregor and J. Iyengar, Controlled Delay
  * Active Queue Management, RFC 8289, January 2018
  *
- * Based on the algorithm by Kathleen Nichols and Van Jacobson with
- * improvements from Dave Taht and Eric Dumazet.
- */
-
-/*
  * T. Hoeiland-Joergensen, P. McKenney, D. Taht, J. Gettys and E. Dumazet,
  * The Flow Queue CoDel Packet Scheduler and Active Queue Management
  * Algorithm, RFC 8290, January 2018
  *
- * Based on the implementation by Rasool Al-Saadi, Centre for Advanced
- * Internet Architectures, Swinburne University of Technology, Melbourne,
- * Australia.
+ * The CoDel and FQ-CoDel code is OpenBSD's sys/net/fq_codel.c (rev 1.22,
+ * Mike Belopuhov), which is based on the implementation by Rasool Al-Saadi
+ * (Swinburne University of Technology).  Only the glue is new: it runs as
+ * an ALTQ discipline configured by altqd(8), flows are hashed from the
+ * ALTQ flow info, and the enqueue time is kept in an mbuf tag.
  */
+
+#include <sys/cdefs.h>
+__KERNEL_RCSID(0, "$NetBSD$");
+
+#ifdef _KERNEL_OPT
+#include "opt_altq.h"
+#include "opt_inet.h"
+#endif
+
+#ifdef ALTQ_FQCODEL
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/queue.h>
+#include <sys/socket.h>
+#include <sys/errno.h>
+#include <sys/kernel.h>
+#include <sys/kauth.h>
+#include <sys/cprng.h>
+#include <sys/hash.h>
+#include <sys/time.h>
 
 #include <net/if.h>
-#include <net/if_var.h>
-#include <net/pfvar.h>
-#include <net/fq_codel.h>
+#include <netinet/in.h>
 
-/* #define FQCODEL_DEBUG 1 */
+#include <altq/altq.h>
+#include <altq/altq_conf.h>
+#include <altq/altq_var.h>
+#include <altq/altq_fqcodel.h>
 
-#ifdef FQCODEL_DEBUG
-#define DPRINTF(x...)		printf(x)
-#else
-#define DPRINTF(x...)
-#endif
+/* Small mbuf list, like OpenBSD's mbuf_list. */
+struct fqc_ml {
+	struct mbuf	*ml_head;
+	struct mbuf	*ml_tail;
+	u_int		 ml_len;
+};
+
+static inline void
+ml_init(struct fqc_ml *ml)
+{
+	ml->ml_head = ml->ml_tail = NULL;
+	ml->ml_len = 0;
+}
+
+static inline void
+ml_enqueue(struct fqc_ml *ml, struct mbuf *m)
+{
+	m->m_nextpkt = NULL;
+	if (ml->ml_tail == NULL)
+		ml->ml_head = m;
+	else
+		ml->ml_tail->m_nextpkt = m;
+	ml->ml_tail = m;
+	ml->ml_len++;
+}
+
+static inline struct mbuf *
+ml_dequeue(struct fqc_ml *ml)
+{
+	struct mbuf *m;
+
+	if ((m = ml->ml_head) != NULL) {
+		if ((ml->ml_head = m->m_nextpkt) == NULL)
+			ml->ml_tail = NULL;
+		m->m_nextpkt = NULL;
+		ml->ml_len--;
+	}
+	return m;
+}
+
+#define	ml_first(ml)	((ml)->ml_head)
+#define	ml_len(ml)	((ml)->ml_len)
 
 struct codel {
-	struct mbuf_list q;
+	struct fqc_ml	 q;
 
 	unsigned int	 dropping:1;	/* Dropping state */
 	unsigned int	 backlog:31;	/* Number of bytes in the queue */
@@ -75,115 +129,50 @@ struct codel_params {
 	uint32_t	*intervals;
 };
 
-void		 codel_initparams(struct codel_params *, unsigned int,
-		    unsigned int, int);
-void		 codel_freeparams(struct codel_params *);
-void		 codel_enqueue(struct codel *, int64_t, struct mbuf *);
-struct mbuf	*codel_dequeue(struct codel *, struct codel_params *, int64_t,
-		    struct mbuf_list *, uint64_t *, uint64_t *);
-struct mbuf	*codel_commit(struct codel *, struct mbuf *);
-void		 codel_purge(struct codel *, struct mbuf_list *);
-
 struct flow {
 	struct codel		 cd;
 	int			 active:1;
 	int			 deficit:31;
-#ifdef FQCODEL_DEBUG
-	uint16_t		 id;
-#endif
 	SIMPLEQ_ENTRY(flow)	 flowentry;
 };
 SIMPLEQ_HEAD(flowq, flow);
 
 struct fqcodel {
+	struct fqcodel		*fqc_next;	/* interface state list */
+	struct ifaltq		*fqc_ifq;
+	struct ifnet		*ifp;
+
 	struct flowq		 newq;
 	struct flowq		 oldq;
 
 	struct flow		*flows;
 	unsigned int		 qlength;
 
-	struct ifnet		*ifp;
-
 	struct codel_params	 cparams;
 
 	unsigned int		 nflows;
 	unsigned int		 qlimit;
 	int			 quantum;
+	uint32_t		 seed;		/* flow hash perturbation */
 
 	unsigned int		 flags;
-#define FQCF_FIXED_QUANTUM	  0x1
+#define	FQCF_FIXED_QUANTUM	  0x1
+
+	/* packet returned by ALTDQ_POLL, handed out by the next remove */
+	struct mbuf		*poll_m;
+	struct flow		*poll_flow;
 
 	/* stats */
 	struct fqcodel_pktcntr	 xmit_cnt;
 	struct fqcodel_pktcntr	 drop_cnt;
-
-	struct mbuf_list	 pending_drops;
+	uint64_t		 overlimit_drops;
 };
 
-unsigned int	 fqcodel_idx(unsigned int, const struct mbuf *);
-void		*fqcodel_alloc(unsigned int, void *);
-void		 fqcodel_free(unsigned int, void *);
-struct mbuf	*fqcodel_if_enq(struct ifqueue *, struct mbuf *);
-struct mbuf	*fqcodel_if_deq_begin(struct ifqueue *, void **);
-void		 fqcodel_if_deq_commit(struct ifqueue *, struct mbuf *, void *);
-void		 fqcodel_if_purge(struct ifqueue *, struct mbuf_list *);
+static struct fqcodel *fqcodel_list = NULL;
 
-struct mbuf	*fqcodel_enq(struct fqcodel *, struct mbuf *);
-struct mbuf	*fqcodel_deq_begin(struct fqcodel *, void **,
-		    struct mbuf_list *);
-void		 fqcodel_deq_commit(struct fqcodel *, struct mbuf *, void *);
-void		 fqcodel_purge(struct fqcodel *, struct mbuf_list *);
-
-/*
- * ifqueue glue.
- */
-
-static const struct ifq_ops fqcodel_ops = {
-	fqcodel_idx,
-	fqcodel_if_enq,
-	fqcodel_if_deq_begin,
-	fqcodel_if_deq_commit,
-	fqcodel_if_purge,
-	fqcodel_alloc,
-	fqcodel_free
-};
-
-const struct ifq_ops *const ifq_fqcodel_ops = &fqcodel_ops;
-
-void		*fqcodel_pf_alloc(struct ifnet *);
-int		 fqcodel_pf_addqueue(void *, struct pf_queuespec *);
-void		 fqcodel_pf_free(void *);
-int		 fqcodel_pf_qstats(struct pf_queuespec *, void *, int *);
-unsigned int	 fqcodel_pf_qlength(void *);
-struct mbuf	*fqcodel_pf_enqueue(void *, struct mbuf *);
-struct mbuf	*fqcodel_pf_deq_begin(void *, void **, struct mbuf_list *);
-void		 fqcodel_pf_deq_commit(void *, struct mbuf *, void *);
-void		 fqcodel_pf_purge(void *, struct mbuf_list *);
-
-/*
- * pf queue glue.
- */
-
-static const struct pfq_ops fqcodel_pf_ops = {
-	fqcodel_pf_alloc,
-	fqcodel_pf_addqueue,
-	fqcodel_pf_free,
-	fqcodel_pf_qstats,
-	fqcodel_pf_qlength,
-	fqcodel_pf_enqueue,
-	fqcodel_pf_deq_begin,
-	fqcodel_pf_deq_commit,
-	fqcodel_pf_purge
-};
-
-const struct pfq_ops *const pfq_fqcodel_ops = &fqcodel_pf_ops;
-
-/* Default aggregate queue depth */
+/* Default aggregate queue depth and number of flows */
 static const unsigned int fqcodel_qlimit = 1024;
-
-/*
- * CoDel implementation
- */
+static const unsigned int fqcodel_nflows = 1024;
 
 /* Delay target, 5ms */
 static const int64_t codel_target = 5000000;
@@ -249,7 +238,56 @@ static const uint32_t codel_intervals[] = {
 	5044333,   5037927,  5031546,  5025189,  5018856,  5012547,  5006262
 };
 
-void
+static int fqcodel_enqueue(struct ifaltq *, struct mbuf *);
+static struct mbuf *fqcodel_dequeue(struct ifaltq *, int);
+static int fqcodel_request(struct ifaltq *, int, void *);
+static void *fqcodel_classify(void *, struct mbuf *, int);
+static int fqcodel_detach(struct fqcodel *);
+
+static inline int64_t
+nsecuptime(void)
+{
+	struct timespec ts;
+
+	nanouptime(&ts);
+	return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/*
+ * The enqueue time.  NetBSD mbufs have no timestamp field, so keep it
+ * in a tag (the same one altq_codel uses).
+ */
+static inline int
+fqc_set_timestamp(struct mbuf *m, int64_t now)
+{
+	struct m_tag *mtag;
+
+	if ((mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL)) == NULL) {
+		mtag = m_tag_get(PACKET_TAG_ALTQ_CODEL, sizeof(int64_t),
+		    M_NOWAIT);
+		if (mtag == NULL)
+			return ENOBUFS;
+		m_tag_prepend(m, mtag);
+	}
+	*(int64_t *)(mtag + 1) = now;
+	return 0;
+}
+
+static inline int64_t
+fqc_timestamp(struct mbuf *m)
+{
+	struct m_tag *mtag;
+
+	if ((mtag = m_tag_find(m, PACKET_TAG_ALTQ_CODEL)) == NULL)
+		return 0;
+	return *(int64_t *)(mtag + 1);
+}
+
+/*
+ * CoDel implementation
+ */
+
+static void
 codel_initparams(struct codel_params *cp, unsigned int target,
     unsigned int interval, int quantum)
 {
@@ -272,15 +310,15 @@ codel_initparams(struct codel_params *cp, unsigned int target,
 		mult = ((uint64_t)cp->interval * 1000) / codel_intervals[0];
 
 		/* Prepare table of intervals */
-		cp->intervals = mallocarray(nitems(codel_intervals),
+		cp->intervals = malloc(__arraycount(codel_intervals) *
 		    sizeof(codel_intervals[0]), M_DEVBUF, M_WAITOK | M_ZERO);
-		for (i = 0; i < nitems(codel_intervals); i++)
+		for (i = 0; i < __arraycount(codel_intervals); i++)
 			cp->intervals[i] = ((uint64_t)codel_intervals[i] *
 			    mult) / 1000;
 	} else {
 		cp->target = MAX(target, codel_target);
 		cp->interval = codel_intervals[0];
-		cp->intervals = (uint32_t *)codel_intervals;
+		cp->intervals = __UNCONST(codel_intervals);
 	}
 
 	cp->quantum = quantum;
@@ -289,38 +327,29 @@ codel_initparams(struct codel_params *cp, unsigned int target,
 	cp->grace = 16 * cp->interval;
 }
 
-void
+static void
 codel_freeparams(struct codel_params *cp)
 {
-	if (cp->intervals != codel_intervals)
-		free(cp->intervals, M_DEVBUF, nitems(codel_intervals) *
-		    sizeof(codel_intervals[0]));
+	if (cp->intervals != NULL && cp->intervals != codel_intervals)
+		free(cp->intervals, M_DEVBUF);
 	cp->intervals = NULL;
 }
 
 static inline unsigned int
 codel_backlog(struct codel *cd)
 {
-	return (cd->backlog);
+	return cd->backlog;
 }
 
 static inline unsigned int
 codel_qlength(struct codel *cd)
 {
-	return (ml_len(&cd->q));
+	return ml_len(&cd->q);
 }
 
-static inline int64_t
-codel_delay(struct codel *cd)
+static inline void
+codel_enqueue(struct codel *cd, struct mbuf *m)
 {
-	return (cd->delay);
-}
-
-void
-codel_enqueue(struct codel *cd, int64_t now, struct mbuf *m)
-{
-	m->m_pkthdr.ph_timestamp = now;
-
 	ml_enqueue(&cd->q, m);
 	cd->backlog += m->m_pkthdr.len;
 }
@@ -335,7 +364,7 @@ control_law(struct codel *cd, struct codel_params *cp, int64_t rts)
 	unsigned int idx;
 
 	KASSERT(cd->drops > 0);
-	idx = min(cd->drops - 1, nitems(codel_intervals) - 1);
+	idx = MIN(cd->drops - 1, __arraycount(codel_intervals) - 1);
 	cd->next = rts + cp->intervals[idx];
 }
 
@@ -359,23 +388,23 @@ codel_next_packet(struct codel *cd, struct codel_params *cp, int64_t now,
 
 	*drop = 0;
 
-	m = MBUF_LIST_FIRST(&cd->q);
+	m = ml_first(&cd->q);
 	if (m == NULL) {
 		KASSERT(cd->backlog == 0);
 		/* Empty queue, reset interval */
 		cd->start = 0;
-		return (NULL);
+		return NULL;
 	}
 
 	KASSERT(cd->backlog >= m->m_pkthdr.len);
-	if (now - m->m_pkthdr.ph_timestamp < cp->target ||
+	if (now - fqc_timestamp(m) < cp->target ||
 	    cd->backlog - m->m_pkthdr.len <= cp->quantum) {
 		/*
 		 * The minimum delay decreased below the target, reset
 		 * the current observation interval.
 		 */
 		cd->start = 0;
-		return (m);
+		return m;
 	}
 
 	if (cd->start == 0) {
@@ -390,7 +419,7 @@ codel_next_packet(struct codel *cd, struct codel_params *cp, int64_t now,
 	} else if (now >= cd->start) {
 		*drop = 1;
 	}
-	return (m);
+	return m;
 }
 
 enum { INITIAL, ACCEPTING, FIRSTDROP, DROPPING, CONTROL, RECOVERY };
@@ -400,25 +429,39 @@ codel_state_change(struct codel *cd, int64_t now, struct mbuf *m, int drop,
     int state)
 {
 	if (state == FIRSTDROP)
-		return (ACCEPTING);
+		return ACCEPTING;
 
 	if (cd->dropping) {
 		if (!drop)
-			return (RECOVERY);
+			return RECOVERY;
 		else if (now >= cd->next)
 			return (state == DROPPING ? CONTROL : DROPPING);
 	} else if (drop)
-		return (FIRSTDROP);
+		return FIRSTDROP;
 
 	if (m == NULL)
-		return (RECOVERY);
+		return RECOVERY;
 
-	return (ACCEPTING);
+	return ACCEPTING;
 }
 
-struct mbuf *
+static struct mbuf *
+codel_commit(struct codel *cd, struct mbuf *m)
+{
+	struct mbuf *n;
+
+	n = ml_dequeue(&cd->q);
+	if (m)
+		KASSERT(n == m);
+	KASSERT(n != NULL);
+	KASSERT(cd->backlog >= n->m_pkthdr.len);
+	cd->backlog -= n->m_pkthdr.len;
+	return n;
+}
+
+static struct mbuf *
 codel_dequeue(struct codel *cd, struct codel_params *cp, int64_t now,
-    struct mbuf_list *free_ml, uint64_t *dpkts, uint64_t *dbytes)
+    struct fqc_ml *free_ml, uint64_t *dpkts, uint64_t *dbytes)
 {
 	struct mbuf *m;
 	unsigned short delta;
@@ -493,29 +536,18 @@ codel_dequeue(struct codel *cd, struct codel_params *cp, int64_t now,
 	}
 
 	if (m != NULL)
-		cd->delay = now - m->m_pkthdr.ph_timestamp;
+		cd->delay = now - fqc_timestamp(m);
 
-	return (m);
+	return m;
 }
 
-struct mbuf *
-codel_commit(struct codel *cd, struct mbuf *m)
+static void
+codel_purge(struct codel *cd, struct fqc_ml *ml)
 {
-	struct mbuf *n;
+	struct mbuf *m;
 
-	n = ml_dequeue(&cd->q);
-	if (m)
-		KASSERT(n == m);
-	KASSERT(n != NULL);
-	KASSERT(cd->backlog >= n->m_pkthdr.len);
-	cd->backlog -= n->m_pkthdr.len;
-	return (n);
-}
-
-void
-codel_purge(struct codel *cd, struct mbuf_list *ml)
-{
-	ml_enlist(ml, &cd->q);
+	while ((m = ml_dequeue(&cd->q)) != NULL)
+		ml_enqueue(ml, m);
 	cd->backlog = 0;
 }
 
@@ -523,58 +555,123 @@ codel_purge(struct codel *cd, struct mbuf_list *ml)
  * FQ-CoDel implementation
  */
 
+/*
+ * Classifier, called by altq_etherclassify() with the mbuf data at the
+ * network header.  Hash the 5-tuple and keep it in pattr_class; zero
+ * means "no flow info", which ends up in flow queue 0.
+ */
+static void *
+fqcodel_classify(void *clfier, struct mbuf *m, int af)
+{
+	struct fqcodel *fqc = clfier;
+	struct flowinfo fi;
+	uint32_t h;
+
+	memset(&fi, 0, sizeof(fi));
+	switch (af) {
+	case AF_INET: {
+		struct flowinfo_in *fin = (struct flowinfo_in *)&fi;
+		struct {
+			struct in_addr	src, dst;
+			uint16_t	sport, dport;
+			uint8_t		proto;
+		} __packed k;
+
+		if (altq_extractflow(m, af, &fi, FIMB4_ALL) == 0)
+			return NULL;
+		k.src = fin->fi_src;
+		k.dst = fin->fi_dst;
+		k.sport = fin->fi_sport;
+		k.dport = fin->fi_dport;
+		k.proto = fin->fi_proto;
+		h = hash32_buf(&k, sizeof(k), fqc->seed);
+		break;
+	}
+#ifdef INET6
+	case AF_INET6: {
+		struct flowinfo_in6 *fin6 = (struct flowinfo_in6 *)&fi;
+		struct {
+			struct in6_addr	src, dst;
+			uint16_t	sport, dport;
+			uint8_t		proto;
+		} __packed k;
+
+		if (altq_extractflow(m, af, &fi, FIMB6_ALL) == 0)
+			return NULL;
+		k.src = fin6->fi6_src;
+		k.dst = fin6->fi6_dst;
+		k.sport = fin6->fi6_sport;
+		k.dport = fin6->fi6_dport;
+		k.proto = fin6->fi6_proto;
+		h = hash32_buf(&k, sizeof(k), fqc->seed);
+		break;
+	}
+#endif
+	default:
+		return NULL;
+	}
+	/* keep it non-zero */
+	return (void *)(uintptr_t)(h | 0x80000000U);
+}
+
 static inline struct flow *
 classify_flow(struct fqcodel *fqc, struct mbuf *m)
 {
 	unsigned int index = 0;
+	uintptr_t h = (uintptr_t)m->m_pkthdr.pattr_class;
 
-	if (m->m_pkthdr.csum_flags & M_FLOWID)
-		index = m->m_pkthdr.ph_flowid % fqc->nflows;
+	if (h != 0)
+		index = (uint32_t)h % fqc->nflows;
 
-	DPRINTF("%s: %u\n", __func__, index);
-
-	return (&fqc->flows[index]);
+	return &fqc->flows[index];
 }
 
-struct mbuf *
-fqcodel_enq(struct fqcodel *fqc, struct mbuf *m)
+static void
+fqc_freeml(struct fqcodel *fqc, struct fqc_ml *ml)
 {
+	struct mbuf *m;
+
+	while ((m = ml_dequeue(ml)) != NULL) {
+		if (m == fqc->poll_m)
+			fqc->poll_m = NULL;
+		IFQ_DEC_LEN(fqc->fqc_ifq);
+		m_freem(m);
+	}
+}
+
+static int
+fqcodel_enqueue(struct ifaltq *ifq, struct mbuf *m)
+{
+	struct fqcodel *fqc = (struct fqcodel *)ifq->altq_disc;
+	struct fqc_ml drops;
 	struct flow *flow;
 	unsigned int backlog = 0;
-	int64_t now;
-	int i, ndrop;
+	unsigned int i, ndrop;
+
+	if ((m->m_flags & M_PKTHDR) == 0 ||
+	    fqc_set_timestamp(m, nsecuptime()) != 0) {
+		fqc->drop_cnt.packets++;
+		fqc->drop_cnt.bytes += m_pktlen(m);
+		m_freem(m);
+		return ENOBUFS;
+	}
 
 	flow = classify_flow(fqc, m);
-	if (flow == NULL)
-		return (m);
-
-	now = nsecuptime();
-	codel_enqueue(&flow->cd, now, m);
+	codel_enqueue(&flow->cd, m);
 	fqc->qlength++;
+	IFQ_INC_LEN(ifq);
 
 	if (!flow->active) {
 		SIMPLEQ_INSERT_TAIL(&fqc->newq, flow, flowentry);
 		flow->deficit = fqc->quantum;
 		flow->active = 1;
-		DPRINTF("%s: flow %u active deficit %d\n", __func__,
-		    flow->id, flow->deficit);
 	}
-
-	/*
-	 * Flush pending_drops first to let PF account them individually.
-	 * When batch dropping (below), we queue multiple packets but can
-	 * only return one per enqueue call to maintain the interface
-	 * contract.
-	 */
-	if (!ml_empty(&fqc->pending_drops))
-		return (ml_dequeue(&fqc->pending_drops));
 
 	/*
 	 * If total queue length exceeds the limit, find the flow with the
 	 * largest backlog and drop up to half of its packets, with a
 	 * maximum of 64, from the head. Implements RFC 8290, section 4.1
-	 * batch drop to handle overload efficiently. Dropped packets are
-	 * queued in pending_drops.
+	 * batch drop to handle overload efficiently.
 	 */
 	if (fqc->qlength > fqc->qlimit) {
 		for (i = 0; i < fqc->nflows; i++) {
@@ -588,23 +685,21 @@ fqcodel_enq(struct fqcodel *fqc, struct mbuf *m)
 
 		ndrop = MIN(MAX(codel_qlength(&flow->cd) / 2, 1), 64);
 
+		ml_init(&drops);
 		for (i = 0; i < ndrop; i++) {
-			m = codel_commit(&flow->cd, NULL);
-			if (m == NULL)
+			if (ml_first(&flow->cd.q) == NULL)
 				break;
+			m = codel_commit(&flow->cd, NULL);
 			fqc->drop_cnt.packets++;
 			fqc->drop_cnt.bytes += m->m_pkthdr.len;
+			fqc->overlimit_drops++;
 			fqc->qlength--;
-			ml_enqueue(&fqc->pending_drops, m);
+			ml_enqueue(&drops, m);
 		}
-
-		DPRINTF("%s: batch-dropped %d/%d pkts from flow %u\n", __func__,
-		    i, ndrop, flow->id);
-
-		return (ml_dequeue(&fqc->pending_drops));
+		fqc_freeml(fqc, &drops);
 	}
 
-	return (NULL);
+	return 0;
 }
 
 static inline struct flowq *
@@ -616,7 +711,7 @@ select_queue(struct fqcodel *fqc)
 		fq = &fqc->newq;
 	else if (!SIMPLEQ_EMPTY(&fqc->oldq))
 		fq = &fqc->oldq;
-	return (fq);
+	return fq;
 }
 
 static inline struct flow *
@@ -631,14 +726,12 @@ first_flow(struct fqcodel *fqc, struct flowq **fq)
 				SIMPLEQ_REMOVE_HEAD(*fq, flowentry);
 				SIMPLEQ_INSERT_TAIL(&fqc->oldq, flow,
 				    flowentry);
-				DPRINTF("%s: flow %u deficit %d\n", __func__,
-				    flow->id, flow->deficit);
 			} else
-				return (flow);
+				return flow;
 		}
 	}
 
-	return (NULL);
+	return NULL;
 }
 
 static inline struct flow *
@@ -649,23 +742,18 @@ next_flow(struct fqcodel *fqc, struct flow *flow, struct flowq **fq)
 	if (*fq == &fqc->newq && !SIMPLEQ_EMPTY(&fqc->oldq)) {
 		/* A packet was dropped, starve the queue */
 		SIMPLEQ_INSERT_TAIL(&fqc->oldq, flow, flowentry);
-		DPRINTF("%s: flow %u ->oldq deficit %d\n", __func__,
-		    flow->id, flow->deficit);
 	} else {
 		/* A packet was dropped on a starved queue, disable it */
 		flow->active = 0;
-		DPRINTF("%s: flow %u inactive deficit %d\n", __func__,
-		    flow->id, flow->deficit);
 	}
 
-	return (first_flow(fqc, fq));
+	return first_flow(fqc, fq);
 }
 
-struct mbuf *
-fqcodel_deq_begin(struct fqcodel *fqc, void **cookiep,
-    struct mbuf_list *free_ml)
+static struct mbuf *
+fqcodel_deq_begin(struct fqcodel *fqc, struct flow **cookiep)
 {
-	struct mbuf_list ml = MBUF_LIST_INITIALIZER();
+	struct fqc_ml ml;
 	struct flowq *fq;
 	struct flow *flow;
 	struct mbuf *m;
@@ -676,6 +764,7 @@ fqcodel_deq_begin(struct fqcodel *fqc, void **cookiep,
 
 	now = nsecuptime();
 
+	ml_init(&ml);
 	for (flow = first_flow(fqc, &fq); flow != NULL;
 	    flow = next_flow(fqc, flow, &fq)) {
 		m = codel_dequeue(&flow->cd, &fqc->cparams, now, &ml,
@@ -683,26 +772,21 @@ fqcodel_deq_begin(struct fqcodel *fqc, void **cookiep,
 
 		KASSERT(fqc->qlength >= ml_len(&ml));
 		fqc->qlength -= ml_len(&ml);
-
-		ml_enlist(free_ml, &ml);
+		fqc_freeml(fqc, &ml);
 
 		if (m != NULL) {
 			flow->deficit -= m->m_pkthdr.len;
-			DPRINTF("%s: flow %u deficit %d\n", __func__,
-			    flow->id, flow->deficit);
 			*cookiep = flow;
-			return (m);
+			return m;
 		}
 	}
 
-	return (NULL);
+	return NULL;
 }
 
-void
-fqcodel_deq_commit(struct fqcodel *fqc, struct mbuf *m, void *cookie)
+static void
+fqcodel_deq_commit(struct fqcodel *fqc, struct mbuf *m, struct flow *flow)
 {
-	struct flow *flow = cookie;
-
 	KASSERT(fqc->qlength > 0);
 	fqc->qlength--;
 
@@ -712,212 +796,334 @@ fqcodel_deq_commit(struct fqcodel *fqc, struct mbuf *m, void *cookie)
 	(void)codel_commit(&flow->cd, m);
 }
 
-void
-fqcodel_purge(struct fqcodel *fqc, struct mbuf_list *ml)
+static struct mbuf *
+fqcodel_dequeue(struct ifaltq *ifq, int op)
 {
-	unsigned int i;
-
-	for (i = 0; i < fqc->nflows; i++)
-		codel_purge(&fqc->flows[i].cd, ml);
-	ml_enlist(ml, &fqc->pending_drops);
-	fqc->qlength = 0;
-}
-
-struct mbuf *
-fqcodel_if_enq(struct ifqueue *ifq, struct mbuf *m)
-{
-	return fqcodel_enq(ifq->ifq_q, m);
-}
-
-struct mbuf *
-fqcodel_if_deq_begin(struct ifqueue *ifq, void **cookiep)
-{
-	struct mbuf_list free_ml = MBUF_LIST_INITIALIZER();
+	struct fqcodel *fqc = (struct fqcodel *)ifq->altq_disc;
+	struct flow *flow;
 	struct mbuf *m;
 
-	m = fqcodel_deq_begin(ifq->ifq_q, cookiep, &free_ml);
-	ifq_mfreeml(ifq, &free_ml);
-	return (m);
+	if (IFQ_IS_EMPTY(ifq))
+		return NULL;
+
+	if (op == ALTDQ_POLL) {
+		if (fqc->poll_m == NULL)
+			fqc->poll_m = fqcodel_deq_begin(fqc, &fqc->poll_flow);
+		return fqc->poll_m;
+	}
+
+	if (fqc->poll_m != NULL) {
+		m = fqc->poll_m;
+		flow = fqc->poll_flow;
+		fqc->poll_m = NULL;
+	} else if ((m = fqcodel_deq_begin(fqc, &flow)) == NULL)
+		return NULL;
+
+	fqcodel_deq_commit(fqc, m, flow);
+	IFQ_DEC_LEN(ifq);
+	return m;
 }
 
-void
-fqcodel_if_deq_commit(struct ifqueue *ifq, struct mbuf *m, void *cookie)
+static void
+fqcodel_purge(struct fqcodel *fqc)
 {
-	return fqcodel_deq_commit(ifq->ifq_q, m, cookie);
-}
+	struct fqc_ml ml;
+	unsigned int i;
 
-void
-fqcodel_if_purge(struct ifqueue *ifq, struct mbuf_list *ml)
-{
-	return fqcodel_purge(ifq->ifq_q, ml);
-}
-
-void *
-fqcodel_pf_alloc(struct ifnet *ifp)
-{
-	struct fqcodel *fqc;
-
-	fqc = malloc(sizeof(struct fqcodel), M_DEVBUF, M_WAITOK | M_ZERO);
-
+	ml_init(&ml);
+	for (i = 0; fqc->flows != NULL && i < fqc->nflows; i++) {
+		codel_purge(&fqc->flows[i].cd, &ml);
+		fqc->flows[i].active = 0;
+	}
 	SIMPLEQ_INIT(&fqc->newq);
 	SIMPLEQ_INIT(&fqc->oldq);
-	ml_init(&fqc->pending_drops);
-
-	return (fqc);
+	fqc->drop_cnt.packets += ml_len(&ml);
+	fqc_freeml(fqc, &ml);
+	fqc->qlength = 0;
+	fqc->poll_m = NULL;
+	if (ALTQ_IS_ENABLED(fqc->fqc_ifq))
+		fqc->fqc_ifq->ifq_len = 0;
 }
 
-int
-fqcodel_pf_addqueue(void *arg, struct pf_queuespec *qs)
+static int
+fqcodel_request(struct ifaltq *ifq, int req, void *arg)
 {
-	struct ifnet *ifp = qs->kif->pfik_ifp;
-	struct fqcodel *fqc = arg;
+	struct fqcodel *fqc = (struct fqcodel *)ifq->altq_disc;
 
-	if (qs->flowqueue.flows == 0 || qs->flowqueue.flows > 0xffff)
-		return (EINVAL);
-
-	fqc->nflows = qs->flowqueue.flows;
-	fqc->quantum = qs->flowqueue.quantum;
-	if (qs->qlimit > 0)
-		fqc->qlimit = qs->qlimit;
-	else
-		fqc->qlimit = fqcodel_qlimit;
-	if (fqc->quantum > 0)
-		fqc->flags |= FQCF_FIXED_QUANTUM;
-	else
-		fqc->quantum = ifp->if_mtu + max_linkhdr;
-
-	codel_initparams(&fqc->cparams, qs->flowqueue.target,
-	    qs->flowqueue.interval, fqc->quantum);
-
-	fqc->flows = mallocarray(fqc->nflows, sizeof(struct flow),
-	    M_DEVBUF, M_WAITOK | M_ZERO);
-
-#ifdef FQCODEL_DEBUG
-	{
-		unsigned int i;
-
-		for (i = 0; i < fqc->nflows; i++)
-			fqc->flows[i].id = i;
+	switch (req) {
+	case ALTRQ_PURGE:
+		fqcodel_purge(fqc);
+		break;
 	}
-#endif
-
-	fqc->ifp = ifp;
-
-	DPRINTF("fq-codel on %s: %d queues %d deep, quantum %d target %llums "
-	    "interval %llums\n", ifp->if_xname, fqc->nflows, fqc->qlimit,
-	    fqc->quantum, fqc->cparams.target / 1000000,
-	    fqc->cparams.interval / 1000000);
-
-	return (0);
+	return 0;
 }
 
-void
-fqcodel_pf_free(void *arg)
+static void
+fqcodel_free_flows(struct fqcodel *fqc)
 {
-	struct fqcodel *fqc = arg;
-
-	ml_purge(&fqc->pending_drops);
 	codel_freeparams(&fqc->cparams);
-	free(fqc->flows, M_DEVBUF, fqc->nflows * sizeof(struct flow));
-	free(fqc, M_DEVBUF, sizeof(struct fqcodel));
+	if (fqc->flows != NULL)
+		free(fqc->flows, M_DEVBUF);
+	fqc->flows = NULL;
+}
+
+/*
+ * Set the parameters and (re)allocate the flow table.  The new table is
+ * allocated first and swapped in with the interface queue locked, so this
+ * also works while the discipline is enabled.
+ */
+static int
+fqcodel_setup(struct fqcodel *fqc, const struct fqcodel_conf *cf)
+{
+	unsigned int flows = fqcodel_nflows;
+	unsigned int qlimit = fqcodel_qlimit;
+	unsigned int target = 0, interval = 0;
+	struct codel_params ncp, ocp;
+	struct flow *nflows, *oflows;
+	int quantum = 0, fixed = 0, s;
+
+	if (cf != NULL) {
+		if (cf->flows > 0xffff || cf->quantum > 0x7fffffff ||
+		    cf->target > UINT_MAX / 1000 ||
+		    cf->interval > UINT_MAX / 1000)
+			return EINVAL;
+		if (cf->flows != 0)
+			flows = cf->flows;
+		if (cf->qlimit != 0)
+			qlimit = cf->qlimit;
+		quantum = cf->quantum;
+		/* usec -> nsec */
+		target = cf->target * 1000;
+		interval = cf->interval * 1000;
+	}
+	if (quantum > 0)
+		fixed = 1;
+	else
+		quantum = fqc->ifp->if_mtu + max_linkhdr;
+
+	codel_initparams(&ncp, target, interval, quantum);
+	nflows = malloc(flows * sizeof(struct flow), M_DEVBUF,
+	    M_WAITOK | M_ZERO);
+
+	s = splnet();
+	mutex_enter(fqc->fqc_ifq->ifq_lock);
+	fqcodel_purge(fqc);
+	ocp = fqc->cparams;
+	oflows = fqc->flows;
+	fqc->cparams = ncp;
+	fqc->flows = nflows;
+	fqc->nflows = flows;
+	fqc->qlimit = qlimit;
+	fqc->quantum = quantum;
+	fqc->flags = fixed ? FQCF_FIXED_QUANTUM : 0;
+	SIMPLEQ_INIT(&fqc->newq);
+	SIMPLEQ_INIT(&fqc->oldq);
+	mutex_exit(fqc->fqc_ifq->ifq_lock);
+	splx(s);
+
+	codel_freeparams(&ocp);
+	if (oflows != NULL)
+		free(oflows, M_DEVBUF);
+	return 0;
+}
+
+/*
+ * FQ-CoDel device interface (ALTQ3)
+ */
+altqdev_decl(fqcodel);
+
+int
+fqcodelopen(dev_t dev, int flag, int fmt, struct lwp *l)
+{
+	/* everything will be done when the queueing scheme is attached. */
+	return 0;
 }
 
 int
-fqcodel_pf_qstats(struct pf_queuespec *qs, void *ubuf, int *nbytes)
+fqcodelclose(dev_t dev, int flag, int fmt, struct lwp *l)
 {
-	struct ifnet *ifp = qs->kif->pfik_ifp;
-	struct fqcodel_stats stats;
 	struct fqcodel *fqc;
-	int64_t delay;
-	unsigned int i;
-	int error = 0;
+	int err, error = 0;
 
-	if (ifp == NULL)
-		return (EBADF);
+	while ((fqc = fqcodel_list) != NULL) {
+		err = fqcodel_detach(fqc);
+		if (err != 0 && error == 0)
+			error = err;
+	}
+	return error;
+}
 
-	if (*nbytes < sizeof(stats))
-		return (EINVAL);
+int
+fqcodelioctl(dev_t dev, ioctlcmd_t cmd, void *addr, int flag, struct lwp *l)
+{
+	struct fqcodel_interface *ifacep;
+	struct fqcodel *fqc;
+	struct ifnet *ifp;
+	int s, error = 0;
 
-	memset(&stats, 0, sizeof(stats));
-
-	/* XXX: multi-q? */
-	fqc = ifq_q_enter(&ifp->if_snd, ifq_fqcodel_ops);
-	if (fqc == NULL)
-		return (EBADF);
-
-	stats.xmit_cnt = fqc->xmit_cnt;
-	stats.drop_cnt = fqc->drop_cnt;
-
-	stats.qlength = ifq_len(&ifp->if_snd);
-	stats.qlimit = fqc->qlimit;
-
-	stats.flows = 0;
-	stats.delaysum = stats.delaysumsq = 0;
-
-	for (i = 0; i < fqc->nflows; i++) {
-		if (codel_qlength(&fqc->flows[i].cd) == 0)
-			continue;
-		/* Scale down to microseconds to avoid overflows */
-		delay = codel_delay(&fqc->flows[i].cd) / 1000;
-		stats.delaysum += delay;
-		stats.delaysumsq += delay * delay;
-		stats.flows++;
+	/* check super-user privilege */
+	switch (cmd) {
+	case FQCODEL_GETSTATS:
+		break;
+	default:
+		if ((error = kauth_authorize_network(l->l_cred,
+		    KAUTH_NETWORK_ALTQ, KAUTH_REQ_NETWORK_ALTQ_FQCODEL, NULL,
+		    NULL, NULL)) != 0)
+			return error;
+		break;
 	}
 
-	ifq_q_leave(&ifp->if_snd, fqc);
+	switch (cmd) {
+	case FQCODEL_ENABLE:
+		ifacep = (struct fqcodel_interface *)addr;
+		if ((fqc = altq_lookup(ifacep->fqcodel_ifname,
+		    ALTQT_FQCODEL)) == NULL) {
+			error = EBADF;
+			break;
+		}
+		error = altq_enable(fqc->fqc_ifq);
+		break;
 
-	if ((error = copyout((caddr_t)&stats, ubuf, sizeof(stats))) != 0)
-		return (error);
+	case FQCODEL_DISABLE:
+		ifacep = (struct fqcodel_interface *)addr;
+		if ((fqc = altq_lookup(ifacep->fqcodel_ifname,
+		    ALTQT_FQCODEL)) == NULL) {
+			error = EBADF;
+			break;
+		}
+		error = altq_disable(fqc->fqc_ifq);
+		break;
 
-	*nbytes = sizeof(stats);
-	return (0);
+	case FQCODEL_IF_ATTACH:
+		ifacep = (struct fqcodel_interface *)addr;
+		if ((ifp = ifunit(ifacep->fqcodel_ifname)) == NULL) {
+			error = ENXIO;
+			break;
+		}
+		fqc = malloc(sizeof(*fqc), M_DEVBUF, M_WAITOK | M_ZERO);
+		fqc->ifp = ifp;
+		fqc->fqc_ifq = &ifp->if_snd;
+		fqc->seed = cprng_fast32();
+		(void)fqcodel_setup(fqc, NULL);
+
+		s = splnet();
+		error = altq_attach(&ifp->if_snd, ALTQT_FQCODEL, fqc,
+		    fqcodel_enqueue, fqcodel_dequeue, fqcodel_request,
+		    fqc, fqcodel_classify);
+		splx(s);
+		if (error) {
+			fqcodel_free_flows(fqc);
+			free(fqc, M_DEVBUF);
+			break;
+		}
+		fqc->fqc_next = fqcodel_list;
+		fqcodel_list = fqc;
+		break;
+
+	case FQCODEL_IF_DETACH:
+		ifacep = (struct fqcodel_interface *)addr;
+		if ((fqc = altq_lookup(ifacep->fqcodel_ifname,
+		    ALTQT_FQCODEL)) == NULL) {
+			error = EBADF;
+			break;
+		}
+		error = fqcodel_detach(fqc);
+		break;
+
+	case FQCODEL_CONFIG: {
+		struct fqcodel_conf *cf = (struct fqcodel_conf *)addr;
+
+		if ((fqc = altq_lookup(cf->iface.fqcodel_ifname,
+		    ALTQT_FQCODEL)) == NULL) {
+			error = EBADF;
+			break;
+		}
+		error = fqcodel_setup(fqc, cf);
+		cf->flows = fqc->nflows;
+		cf->qlimit = fqc->qlimit;
+		cf->quantum = fqc->quantum;
+		cf->target = fqc->cparams.target / 1000;
+		cf->interval = fqc->cparams.interval / 1000;
+		break;
+	}
+
+	case FQCODEL_GETSTATS: {
+		struct fqcodel_ifstats *st = (struct fqcodel_ifstats *)addr;
+		unsigned int i;
+		int64_t delay;
+
+		if ((fqc = altq_lookup(st->iface.fqcodel_ifname,
+		    ALTQT_FQCODEL)) == NULL) {
+			error = EBADF;
+			break;
+		}
+		mutex_enter(fqc->fqc_ifq->ifq_lock);
+		st->xmit_cnt = fqc->xmit_cnt;
+		st->drop_cnt = fqc->drop_cnt;
+		st->overlimit_drops = fqc->overlimit_drops;
+		st->qlength = fqc->qlength;
+		st->qlimit = fqc->qlimit;
+		st->flows = fqc->nflows;
+		st->quantum = fqc->quantum;
+		st->target = fqc->cparams.target / 1000;
+		st->interval = fqc->cparams.interval / 1000;
+		st->active_flows = 0;
+		st->delaysum = st->delaysumsq = 0;
+		for (i = 0; i < fqc->nflows; i++) {
+			if (codel_qlength(&fqc->flows[i].cd) == 0)
+				continue;
+			/* Scale down to microseconds to avoid overflows */
+			delay = fqc->flows[i].cd.delay / 1000;
+			st->delaysum += delay;
+			st->delaysumsq += delay * delay;
+			st->active_flows++;
+		}
+		mutex_exit(fqc->fqc_ifq->ifq_lock);
+		break;
+	}
+
+	default:
+		error = EINVAL;
+		break;
+	}
+	return error;
 }
 
-unsigned int
-fqcodel_pf_qlength(void *fqc)
+static int
+fqcodel_detach(struct fqcodel *fqc)
 {
-	return ((struct fqcodel *)fqc)->qlength;
+	struct fqcodel *tmp;
+	int error, s;
+
+	s = splnet();
+	if (ALTQ_IS_ENABLED(fqc->fqc_ifq))
+		altq_disable(fqc->fqc_ifq);
+
+	mutex_enter(fqc->fqc_ifq->ifq_lock);
+	fqcodel_purge(fqc);
+	mutex_exit(fqc->fqc_ifq->ifq_lock);
+
+	if ((error = altq_detach(fqc->fqc_ifq)) != 0) {
+		splx(s);
+		return error;
+	}
+	splx(s);
+
+	if (fqcodel_list == fqc)
+		fqcodel_list = fqc->fqc_next;
+	else {
+		for (tmp = fqcodel_list; tmp != NULL; tmp = tmp->fqc_next)
+			if (tmp->fqc_next == fqc) {
+				tmp->fqc_next = fqc->fqc_next;
+				break;
+			}
+		if (tmp == NULL)
+			printf("fqcodel_detach: no state found in list!\n");
+	}
+
+	fqcodel_free_flows(fqc);
+	free(fqc, M_DEVBUF);
+	return 0;
 }
 
-struct mbuf *
-fqcodel_pf_enqueue(void *fqc, struct mbuf *m)
-{
-	return fqcodel_enq(fqc, m);
-}
-
-struct mbuf *
-fqcodel_pf_deq_begin(void *fqc, void **cookiep, struct mbuf_list *free_ml)
-{
-	return fqcodel_deq_begin(fqc, cookiep, free_ml);
-}
-
-void
-fqcodel_pf_deq_commit(void *fqc, struct mbuf *m, void *cookie)
-{
-	return fqcodel_deq_commit(fqc, m, cookie);
-}
-
-void
-fqcodel_pf_purge(void *fqc, struct mbuf_list *ml)
-{
-	return fqcodel_purge(fqc, ml);
-}
-
-unsigned int
-fqcodel_idx(unsigned int nqueues, const struct mbuf *m)
-{
-	return (0);
-}
-
-void *
-fqcodel_alloc(unsigned int idx, void *arg)
-{
-	/* Allocation is done in fqcodel_pf_alloc */
-	return (arg);
-}
-
-void
-fqcodel_free(unsigned int idx, void *arg)
-{
-	fqcodel_pf_free(arg);
-}
+#endif /* ALTQ_FQCODEL */
