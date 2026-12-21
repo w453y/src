@@ -83,7 +83,6 @@ static struct qdisc_ops priq_qdisc = {
 	priq_delete_filter,
 };
 
-
 /*
  * parser interface
  */
@@ -147,6 +146,8 @@ priq_class_parser(const char *ifname, const char *class_name,
 			flags |= PRCF_ECN;
 		} else if (EQUAL(*argv, "rio")) {
 			flags |= PRCF_RIO;
+		} else if (EQUAL(*argv, "codel")) {
+			flags |= PRCF_CODEL;
 		} else if (EQUAL(*argv, "cleardscp")) {
 			flags |= PRCF_CLEARDSCP;
 		} else {

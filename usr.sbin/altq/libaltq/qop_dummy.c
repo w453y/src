@@ -66,7 +66,6 @@ struct qdisc_ops nop_qdisc = {
 	nop_delete_filter,
 };
 
-
 /*
  * parser interface for null interface
  */

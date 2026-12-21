@@ -54,6 +54,7 @@
 #include <altq/altq_red.h>
 #include <altq/altq_rio.h>
 #include <altq/altq_cdnr.h>
+#include <altq/altq_codel.h>
 #include "altq_qop.h"
 #include "qop_cdnr.h"
 
@@ -61,6 +62,7 @@
 #define RED_DEVICE	"/dev/altq/red"
 #define RIO_DEVICE	"/dev/altq/rio"
 #define CDNR_DEVICE	"/dev/altq/cdnr"
+#define CODEL_DEVICE "/dev/altq/codel"
 
 #ifndef LIST_HEAD_INITIALIZER
 #define LIST_HEAD_INITIALIZER(head)	{ NULL }
@@ -1420,6 +1422,31 @@ qop_rio_set_defaults(struct redparams *params)
 
 	if (ioctl(fd, RIO_SETDEFAULTS, params) < 0) {
 		LOG(LOG_ERR, errno, "RIO_SETDEFAULTS");
+		(void)close(fd);
+		return (QOPERR_SYSCALL);
+	}
+
+	(void)close(fd);
+	return (0);
+}
+
+int
+qop_codel_set_defaults(u_int64_t target, u_int64_t interval, int ecn)
+{
+	struct codel_params params;
+	int fd;
+
+	if ((fd = open(CODEL_DEVICE, O_RDWR)) < 0) {
+		LOG(LOG_ERR, errno, "CoDel open");
+		return (QOPERR_SYSCALL);
+	}
+
+	params.target = target;
+	params.interval = interval;
+	params.ecn = ecn;
+
+	if (ioctl(fd, CODEL_SETDEFAULTS, &params) < 0) {
+		LOG(LOG_ERR, errno, "CODEL_SETDEFAULTS");
 		(void)close(fd);
 		return (QOPERR_SYSCALL);
 	}

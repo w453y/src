@@ -51,8 +51,10 @@ stat_loop_t rio_stat_loop;
 stat_loop_t blue_stat_loop;
 stat_loop_t priq_stat_loop;
 stat_loop_t jobs_stat_loop;
+stat_loop_t codel_stat_loop;
 
 struct redstats;
+struct codel_stats;
 
 void chandle2name(const char *, u_long, char *, size_t);
 stat_loop_t *qdisc2stat_loop(const char *);
@@ -63,6 +65,4 @@ double calc_pps(u_int64_t, u_int64_t, double);
 char *rate2str(double);
 int print_redstats(struct redstats *);
 int print_riostats(struct redstats *);
-
-
-
+int print_codelstats(struct codel_stats *);

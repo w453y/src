@@ -45,12 +45,12 @@
 #include <altq/altq.h>
 #include <altq/altq_red.h>
 #include <altq/altq_rio.h>
+#include <altq/altq_codel.h>
 
 #include "altq_qop.h"
 #include "quip_server.h"
 
 extern LIST_HEAD(qop_iflist, ifinfo)	qop_iflist;
-
 
 static int next_word(char **, char *);
 

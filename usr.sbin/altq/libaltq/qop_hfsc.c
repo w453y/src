@@ -97,7 +97,6 @@ static struct qdisc_ops hfsc_qdisc = {
 	hfsc_delete_filter,
 };
 
-
 /*
  * parser interface
  */
@@ -221,6 +220,8 @@ hfsc_class_parser(const char *ifname, const char *class_name,
 			flags |= HFCF_ECN;
 		} else if (EQUAL(*argv, "rio")) {
 			flags |= HFCF_RIO;
+		} else if (EQUAL(*argv, "codel")) {
+			flags |= HFCF_CODEL;
 		} else if (EQUAL(*argv, "cleardscp")) {
 			flags |= HFCF_CLEARDSCP;
 		} else {

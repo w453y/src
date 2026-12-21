@@ -104,7 +104,6 @@ static struct qdisc_ops cbq_qdisc = {
 	cbq_delete_filter,
 };
 
-
 /*
  * parser interface
  */
@@ -264,6 +263,8 @@ cbq_class_parser(const char *ifname, const char *class_name,
 			flags |= CBQCLF_RIO;
 		} else if (EQUAL(*argv, "cleardscp")) {
 			flags |= CBQCLF_CLEARDSCP;
+		} else if (EQUAL(*argv, "codel")) {
+			flags |= CBQCLF_CODEL;
 		} else {
 			LOG(LOG_ERR, 0,
 			    "Unknown keyword '%s' in %s, line %d",
@@ -274,12 +275,27 @@ cbq_class_parser(const char *ifname, const char *class_name,
 		argc--; argv++;
 	}
 
+	if ((flags & (CBQCLF_RED|CBQCLF_RIO|CBQCLF_CODEL)) == (CBQCLF_RED|CBQCLF_RIO|CBQCLF_CODEL)) {
+		LOG(LOG_ERR, 0,
+		    "red, rio and codel defined on interface '%s'",
+		    ifname);
+		return (0);
+	}
+
 	if ((flags & (CBQCLF_RED|CBQCLF_RIO)) == (CBQCLF_RED|CBQCLF_RIO)) {
 		LOG(LOG_ERR, 0,
 		    "both red and rio defined on interface '%s'",
 		    ifname);
 		return (0);
 	}
+
+	if ((flags & (CBQCLF_RED|CBQCLF_CODEL)) == (CBQCLF_RED|CBQCLF_CODEL)) {
+		LOG(LOG_ERR, 0,
+		    "both red and codel defined on interface '%s'",
+		    ifname);
+		return (0);
+	}
+
 	if ((flags & (CBQCLF_ECN|CBQCLF_FLOWVALVE))
 	    && (flags & (CBQCLF_RED|CBQCLF_RIO)) == 0)
 		flags |= CBQCLF_RED;
@@ -860,7 +876,7 @@ cbq_class_spec(struct ifinfo *ifinfo, u_long parent_class,
 	/* adjust queue size when maxdelay is specified.
 	   queue size should be relative to its share */
 	if (maxdelay == 0) {
-		if (flags & (CBQCLF_RED|CBQCLF_RIO))
+		if (flags & (CBQCLF_RED|CBQCLF_RIO|CBQCLF_CODEL))
 			maxq = 60.0;
 		else
 			maxq = 30.0;
