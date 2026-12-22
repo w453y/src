@@ -144,6 +144,7 @@ struct codel {
 	struct codel_stats	stats;
 	struct timeval		last_log;
 	u_int32_t		drop_overlimit;
+	struct mbuf		*poll_m;	/* returned by codel_pollq() */
 };
 
 /*
@@ -167,6 +168,7 @@ struct codel	*codel_alloc(int, int, int);
 void		 codel_destroy(struct codel *);
 int		 codel_addq(struct codel *, class_queue_t *, struct mbuf *);
 struct mbuf	*codel_getq(struct codel *, class_queue_t *);
+struct mbuf	*codel_pollq(struct codel *, class_queue_t *);
 void		 codel_getstats(struct codel *, struct codel_stats *);
 
 #endif /* _KERNEL */

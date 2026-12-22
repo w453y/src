@@ -760,7 +760,7 @@ hfsc_dequeue(struct ifaltq *ifq, int op)
 	struct hfsc_if	*hif = (struct hfsc_if *)ifq->altq_disc;
 	struct hfsc_class *cl;
 	struct mbuf *m;
-	int len, next_len;
+	int cnt, len, next_len;
 	int realtime = 0;
 	u_int64_t cur_time;
 
@@ -819,17 +819,25 @@ hfsc_dequeue(struct ifaltq *ifq, int op)
 
 		if (op == ALTDQ_POLL) {
 			hif->hif_pollcache = cl;
+			cnt = qlen(cl->cl_q);
 			m = hfsc_pollq(cl);
+			/* CoDel can drop packets here */
+			cnt -= qlen(cl->cl_q);
+			hif->hif_packets -= cnt;
+			ifq->ifq_len -= cnt;
 			return m;
 		}
 	}
 
+	cnt = qlen(cl->cl_q);
 	m = hfsc_getq(cl);
 	if (m == NULL)
 		panic("hfsc_dequeue:");
 	len = m_pktlen(m);
-	cl->cl_hif->hif_packets--;
-	IFQ_DEC_LEN(ifq);
+	/* m, and the packets CoDel dropped */
+	cnt -= qlen(cl->cl_q);
+	hif->hif_packets -= cnt;
+	ifq->ifq_len -= cnt;
 	PKTCNTR_ADD(&cl->cl_stats.xmit_cnt, len);
 
 	update_vf(cl, len, cur_time);
@@ -905,6 +913,10 @@ hfsc_getq(struct hfsc_class *cl)
 static struct mbuf *
 hfsc_pollq(struct hfsc_class *cl)
 {
+#ifdef ALTQ_CODEL
+	if (q_is_codel(cl->cl_q))
+		return codel_pollq(cl->cl_codel, cl->cl_q);
+#endif
 	return qhead(cl->cl_q);
 }
 

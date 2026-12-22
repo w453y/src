@@ -88,6 +88,7 @@ static int		 codel_should_drop(struct codel *, class_queue_t *,
 			    struct mbuf *, u_int64_t);
 static void		 codel_Newton_step(struct codel_vars *);
 static u_int64_t	 codel_control_law(u_int64_t t, u_int64_t, u_int32_t);
+static struct mbuf	*codel_drop_getq(struct codel *, class_queue_t *);
 
 #define	codel_time_after(a, b)		((int64_t)(a) - (int64_t)(b) > 0)
 #define	codel_time_after_eq(a, b)	((int64_t)(a) - (int64_t)(b) >= 0)
@@ -246,8 +247,12 @@ codel_control_law(u_int64_t t, u_int64_t interval, u_int32_t rec_inv_sqrt)
 	    (rec_inv_sqrt << REC_INV_SQRT_SHIFT)) >> 32));
 }
 
-struct mbuf *
-codel_getq(struct codel *c, class_queue_t *q)
+/*
+ * Drop what CoDel wants to drop from the head of the queue, and return the
+ * next packet.  Never empties the queue without returning a packet.
+ */
+static struct mbuf *
+codel_drop_getq(struct codel *c, class_queue_t *q)
 {
 	struct mbuf	*m;
 	u_int64_t	 now;
@@ -324,8 +329,55 @@ codel_getq(struct codel *c, class_queue_t *q)
 		    c->vars.rec_inv_sqrt);
 	}
 
+	return (m);
+}
+
+/*
+ * codel_getq() and codel_pollq() can drop packets.  The caller has to
+ * compare qlen(q) before and after to keep its own packet counts right.
+ */
+struct mbuf *
+codel_getq(struct codel *c, class_queue_t *q)
+{
+	struct mbuf *m;
+
+	if (c->poll_m != NULL && c->poll_m == qhead(q))
+		m = _getq(q);	/* already went through CoDel */
+	else
+		m = codel_drop_getq(c, q);
+	c->poll_m = NULL;
+
 	if (m != NULL)
 		PKTCNTR_ADD(&c->stats.cl_xmitcnt, m_pktlen(m));
+
+	return (m);
+}
+
+/*
+ * ALTDQ_REMOVE must return the packet that ALTDQ_POLL returned, so do the
+ * drops here and put the packet back at the head for codel_getq().
+ */
+struct mbuf *
+codel_pollq(struct codel *c, class_queue_t *q)
+{
+	struct mbuf *m, *tail;
+
+	if (c->poll_m != NULL && c->poll_m == qhead(q))
+		return (c->poll_m);
+
+	m = codel_drop_getq(c, q);
+	if (m != NULL) {
+		if ((tail = qtail(q)) != NULL) {
+			m->m_nextpkt = tail->m_nextpkt;
+			tail->m_nextpkt = m;
+		} else {
+			m->m_nextpkt = m;
+			qtail(q) = m;
+		}
+		qlen(q)++;
+		qsize(q) += m_pktlen(m);
+	}
+	c->poll_m = m;
 
 	return (m);
 }
@@ -627,20 +679,20 @@ codel_dequeue(struct ifaltq *ifq, int op)
 {
 	struct codel_if *cif = (struct codel_if *)ifq->altq_disc;
 	struct mbuf *m;
+	int cnt;
 
 	if (IFQ_IS_EMPTY(ifq))
 		return NULL;
 
+	cnt = qlen(cif->cl_q);
 	if (op == ALTDQ_POLL)
-		return (qhead(cif->cl_q));
+		m = codel_pollq(cif->codel, cif->cl_q);
+	else
+		m = codel_getq(cif->codel, cif->cl_q);
+	/* the packet we return, and the ones CoDel dropped */
+	ifq->ifq_len -= cnt - qlen(cif->cl_q);
 
-	m = codel_getq(cif->codel, cif->cl_q);
-	if (m != NULL) {
-		IFQ_DEC_LEN(ifq);
-		return m;
-	}
-
-	return NULL;
+	return m;
 }
 
 static int

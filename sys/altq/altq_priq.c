@@ -515,7 +515,7 @@ priq_dequeue(struct ifaltq *ifq, int op)
 	struct priq_if	*pif = (struct priq_if *)ifq->altq_disc;
 	struct priq_class *cl;
 	struct mbuf *m;
-	int pri;
+	int pri, cnt;
 
 	if (IFQ_IS_EMPTY(ifq))
 		/* no packet in the queue */
@@ -524,12 +524,17 @@ priq_dequeue(struct ifaltq *ifq, int op)
 	for (pri = pif->pif_maxpri;  pri >= 0; pri--) {
 		if ((cl = pif->pif_classes[pri]) != NULL &&
 		    !qempty(cl->cl_q)) {
+			cnt = qlen(cl->cl_q);
 			if (op == ALTDQ_POLL)
-				return priq_pollq(cl);
+				m = priq_pollq(cl);
+			else
+				m = priq_getq(cl);
+			/* CoDel can drop packets in both cases */
+			ifq->ifq_len -= cnt - qlen(cl->cl_q);
+			if (op == ALTDQ_POLL)
+				return m;
 
-			m = priq_getq(cl);
 			if (m != NULL) {
-				IFQ_DEC_LEN(ifq);
 				if (qempty(cl->cl_q))
 					cl->cl_period++;
 				PKTCNTR_ADD(&cl->cl_xmitcnt, m_pktlen(m));
@@ -591,6 +596,10 @@ priq_getq(struct priq_class *cl)
 static struct mbuf *
 priq_pollq(struct priq_class *cl)
 {
+#ifdef ALTQ_CODEL
+	if (q_is_codel(cl->cl_q))
+		return codel_pollq(cl->cl_codel, cl->cl_q);
+#endif
 	return qhead(cl->cl_q);
 }
 
